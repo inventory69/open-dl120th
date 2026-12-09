@@ -6,6 +6,20 @@ ever ran on old Windows versions; this replaces it.
 Status: early. A window (German) and a command line read the logger's settings and all readings and start a new
 measurement.
 
+## Install
+
+On openSUSE Tumbleweed, `packaging/rpm.sh` builds an RPM of the last commit in a Tumbleweed container (needs
+Docker; the build itself runs offline from vendored crates and runs the tests). The RPM holds the program, the udev
+rule, the menu entry and the icon:
+
+```sh
+packaging/rpm.sh
+sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.1.0-0.x86_64.rpm
+```
+
+Plug the logger in again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked`
+puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
+
 ## Window
 
 `dl120th` without arguments opens the window. Its texts are German, written for people who do not use a terminal.
