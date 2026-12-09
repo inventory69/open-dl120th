@@ -281,14 +281,16 @@ impl Sample {
 /// Decode raw sample memory (4 bytes per sample) into readings `interval` apart.
 /// `None` if a time stamp would fall outside the range of `Timestamp`.
 pub fn decode_samples(mem: &[u8], count: usize, start: Timestamp, interval_secs: u32) -> Option<Vec<Sample>> {
-    mem.chunks_exact(4)
+    mem.as_chunks::<4>()
+        .0
+        .iter()
         .take(count)
         .enumerate()
-        .map(|(i, b)| {
+        .map(|(i, &[t0, t1, h0, h1])| {
             Some(Sample {
                 time: start.checked_add(SignedDuration::from_secs(i as i64 * interval_secs as i64)).ok()?,
-                temp_tenths: i16::from_le_bytes([b[0], b[1]]),
-                humidity_tenths: i16::from_le_bytes([b[2], b[3]]),
+                temp_tenths: i16::from_le_bytes([t0, t1]),
+                humidity_tenths: i16::from_le_bytes([h0, h1]),
             })
         })
         .collect()
@@ -428,7 +430,7 @@ impl<P: Read + Write> Logger<P> {
         let start = config.start(tz).ok_or_else(|| invalid_data("logger has no valid start time".into()))?;
         let blocks = (count * 4).div_ceil(BLOCK);
         let mut mem = vec![0u8; blocks * BLOCK];
-        for (b, chunk) in mem.chunks_exact_mut(BLOCK).enumerate() {
+        for (b, chunk) in mem.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
             self.read_memory(b as u8, 0x40, chunk)?;
             progress(((b + 1) * BLOCK / 4).min(count), count);
         }
