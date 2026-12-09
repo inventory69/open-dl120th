@@ -1,9 +1,11 @@
+#[cfg(test)]
+mod fake;
 mod logger;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -23,30 +25,42 @@ usage:
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let words: Vec<Cow<str>> = args.iter().map(|a| a.to_string_lossy()).collect();
-    let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
-    let result = match words.as_slice() {
-        ["info"] => info(),
-        ["read"] => read(None),
-        ["read", file] if !file.starts_with('-') => read(Some(Path::new(&args[1]))),
-        // each flag at most once, nothing else
-        ["start", name, interval, samples, flags @ ..]
-            if flags.len() == flags.contains(&"--button") as usize + flags.contains(&"--force") as usize =>
-        {
-            start(name, interval, samples, flags.contains(&"--button"), flags.contains(&"--force"))
-        }
-        _ => {
+    match run(&args, local_tz, Logger::open) {
+        None => {
             eprintln!("{USAGE}");
-            return ExitCode::from(2);
+            ExitCode::from(2)
         }
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
+        Some(Ok(())) => ExitCode::SUCCESS,
+        Some(Err(e)) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Run the command in `args`; `None` if they make no command. The time zone
+/// and the logger come from outside, so tests can pass a fake unit.
+fn run<P: Read + Write>(
+    args: &[OsString],
+    tz: impl FnOnce() -> io::Result<TimeZone>,
+    open: impl FnOnce() -> io::Result<Logger<P>>,
+) -> Option<io::Result<()>> {
+    let words: Vec<Cow<str>> = args.iter().map(|a| a.to_string_lossy()).collect();
+    let words: Vec<&str> = words.iter().map(|w| w.as_ref()).collect();
+    Some(match words.as_slice() {
+        ["info"] => tz().and_then(|tz| info(open, &tz)),
+        ["read"] => tz().and_then(|tz| read(open, &tz, None)),
+        // the file name as given, even if it is not UTF-8
+        ["read", file] if !file.starts_with('-') => tz().and_then(|tz| read(open, &tz, Some(Path::new(&args[1])))),
+        // each flag at most once, nothing else
+        ["start", name, interval, samples, flags @ ..]
+            if flags.len() == flags.contains(&"--button") as usize + flags.contains(&"--force") as usize =>
+        {
+            let (button, force) = (flags.contains(&"--button"), flags.contains(&"--force"));
+            tz().and_then(|tz| start(open, &tz, name, interval, samples, button, force))
+        }
+        _ => return None,
+    })
 }
 
 /// The local time zone. The logger stores wall-clock time, so guessing (jiff
@@ -57,10 +71,9 @@ fn local_tz() -> io::Result<TimeZone> {
     })
 }
 
-fn info() -> io::Result<()> {
-    let tz = local_tz()?;
-    let config = Logger::open()?.read_config()?;
-    print_config(&config, &tz);
+fn info<P: Read + Write>(open: impl FnOnce() -> io::Result<Logger<P>>, tz: &TimeZone) -> io::Result<()> {
+    let config = open()?.read_config()?;
+    print_config(&config, tz);
     Ok(())
 }
 
@@ -80,10 +93,13 @@ fn print_config(c: &Config, tz: &TimeZone) {
     println!("led:         every {} s, alarm {}", c.led_interval_secs(), if c.led_alarm() { "on" } else { "off" });
 }
 
-fn read(file: Option<&Path>) -> io::Result<()> {
-    let tz = local_tz()?;
+fn read<P: Read + Write>(
+    open: impl FnOnce() -> io::Result<Logger<P>>,
+    tz: &TimeZone,
+    file: Option<&Path>,
+) -> io::Result<()> {
     let Some(path) = file else {
-        return io::stdout().write_all(download(&tz)?.as_bytes());
+        return io::stdout().write_all(download(open, tz)?.as_bytes());
     };
     let taken = |kind| io::Error::new(kind, format!("{} already exists", path.display()));
     // Fail before the download if the name is taken. The file itself is only
@@ -92,7 +108,7 @@ fn read(file: Option<&Path>) -> io::Result<()> {
     if path.exists() {
         return Err(taken(io::ErrorKind::AlreadyExists));
     }
-    let csv = download(&tz)?;
+    let csv = download(open, tz)?;
     let mut f = File::create_new(path).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => taken(e.kind()),
         _ => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
@@ -103,8 +119,8 @@ fn read(file: Option<&Path>) -> io::Result<()> {
     })
 }
 
-fn download(tz: &TimeZone) -> io::Result<String> {
-    let mut logger = Logger::open()?;
+fn download<P: Read + Write>(open: impl FnOnce() -> io::Result<Logger<P>>, tz: &TimeZone) -> io::Result<String> {
+    let mut logger = open()?;
     let config = logger.read_config()?;
     let samples = logger.read_samples(&config, tz, |done, total| eprint!("\r{done}/{total}"))?;
     eprintln!();
@@ -117,10 +133,17 @@ fn download(tz: &TimeZone) -> io::Result<String> {
     Ok(csv)
 }
 
-fn start(name: &str, interval: &str, samples: &str, button: bool, force: bool) -> io::Result<()> {
+fn start<P: Read + Write>(
+    open: impl FnOnce() -> io::Result<Logger<P>>,
+    tz: &TimeZone,
+    name: &str,
+    interval: &str,
+    samples: &str,
+    button: bool,
+    force: bool,
+) -> io::Result<()> {
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{what} must be a whole number"));
     let rejected = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
-    let tz = local_tz()?;
     let choice = Setup {
         name: name.into(),
         interval_secs: interval.parse().map_err(|_| bad("INTERVAL_SECS"))?,
@@ -132,7 +155,7 @@ fn start(name: &str, interval: &str, samples: &str, button: bool, force: bool) -
     // and reading its settings may stop a running measurement
     choice.validate().map_err(rejected)?;
 
-    let mut logger = Logger::open()?;
+    let mut logger = open()?;
     let old = logger.read_config()?;
     if old.samples_recorded() > 0 && !force {
         return Err(io::Error::other(format!(
@@ -143,10 +166,186 @@ fn start(name: &str, interval: &str, samples: &str, button: bool, force: bool) -
     }
     let Setup { name, interval_secs, samples, start_by_button, .. } = choice;
     let setup = Setup { name, interval_secs, samples, start_by_button, ..Setup::from_config(&old) };
-    let new = old.with_setup(&setup, logger::now_civil(&tz)).map_err(rejected)?;
+    let new = old.with_setup(&setup, logger::now_civil(tz)).map_err(rejected)?;
     logger.write_config(&new)?;
     // Show what was written. Reading it back would stop the measurement that
     // has just started (vdl120: reading the settings stops a measurement).
-    print_config(&new, &tz);
+    print_config(&new, tz);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeLogger, Fault};
+    use jiff::civil::date;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    fn args(line: &str) -> Vec<OsString> {
+        line.split(' ').map(OsString::from).collect()
+    }
+    fn utc() -> io::Result<TimeZone> {
+        Ok(TimeZone::UTC)
+    }
+    fn never() -> io::Result<Logger<FakeLogger>> {
+        panic!("the logger must not be touched")
+    }
+
+    /// A unit with a measurement "Old" (every 60 s from 2024-03-05 09:15:30)
+    /// that holds `samples`.
+    fn holding(samples: &[(i16, i16)]) -> FakeLogger {
+        let setup = Setup { name: "Old".into(), ..Setup::default() };
+        let config = Config::from_bytes([0; 64]).with_setup(&setup, date(2024, 3, 5).at(9, 15, 30, 0)).unwrap();
+        let mut raw = *config.as_bytes();
+        raw[8..12].copy_from_slice(&(samples.len() as u32).to_le_bytes());
+        FakeLogger::new(&Config::from_bytes(raw), samples)
+    }
+
+    /// A file name in the temp dir that is free.
+    fn scratch(name: &[u8]) -> PathBuf {
+        let mut file = format!("dl120th-test-{}-", std::process::id()).into_bytes();
+        file.extend_from_slice(name);
+        let path = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&file));
+        std::fs::remove_file(&path).ok();
+        path
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_command() {
+        for line in [
+            "",
+            "info now",
+            "read -h",
+            "read a b",
+            "start Test 10",
+            "start Test 10 50 --now",
+            "start Test 10 50 --force --force",
+        ] {
+            assert!(run(&args(line), utc, never).is_none(), "{line}");
+        }
+        // flags in any order; the interval is wrong, so the logger stays untouched
+        let err = run(&args("start Test 1 50 --force --button"), utc, never).unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn info_reads_the_settings_once() {
+        let mut fake = holding(&[]);
+        run(&args("info"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
+        assert_eq!(fake.received, [[0x00, 0x10, 0x01]]);
+    }
+
+    #[test]
+    fn start_checks_its_arguments_before_it_touches_the_logger() {
+        let lines = ["Test 1 50", "Test 10s 50", "Seventeen_chars__ 10 50", "Test 10 0", "Test 10 16001", "Test -5 50"];
+        for line in lines.into_iter().chain(["Test 10 many"]) {
+            let err = run(&args(&format!("start {line} --force")), utc, never).unwrap().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{line}");
+        }
+    }
+
+    #[test]
+    fn start_does_not_erase_readings_without_force() {
+        let mut fake = holding(&[(230, 450); 3]);
+        let err = run(&args("start Test 10 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
+        assert!(err.to_string().contains("holds 3 readings"), "{err}");
+        assert_eq!(fake.received, [[0x00, 0x10, 0x01]], "only the settings were read");
+    }
+
+    #[test]
+    fn start_writes_the_measurement_and_does_not_read_it_back() {
+        let mut fake = holding(&[(230, 450); 3]);
+        let old = fake.config();
+        run(&args("start Test 10 50 --button --force"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
+        let new = fake.config();
+        // reading the settings would stop the measurement that just started
+        assert_eq!(fake.received, [&[0x00, 0x10, 0x01][..], &[0x01, 0x40, 0x00], new.as_bytes()]);
+        assert_eq!((new.name(), new.interval_secs(), new.samples_configured()), ("Test".into(), 10, 50));
+        assert!(new.start_by_button() && new.start_civil().is_some());
+        assert_eq!(new.samples_recorded(), 0);
+        // the rest is kept from the old measurement
+        assert_eq!((new.temp_limits(), new.humidity_limits()), (old.temp_limits(), old.humidity_limits()));
+        assert_eq!((new.led_alarm(), new.led_interval_secs()), (old.led_alarm(), old.led_interval_secs()));
+    }
+
+    #[test]
+    fn start_works_on_a_logger_with_garbled_settings() {
+        let mut fake = FakeLogger::new(&Config::from_bytes([0xff; 64]), &[]);
+        run(&args("start Test 60 100 --force"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
+        let new = fake.config();
+        assert_eq!(
+            (new.temp_limits(), new.humidity_limits(), new.led_interval_secs()),
+            ((32.0, 104.0), (35.0, 75.0), 30)
+        );
+    }
+
+    #[test]
+    fn start_reports_a_rejected_write() {
+        let mut fake = holding(&[]);
+        fake.fault = Some(Fault::RejectWrite(0x01));
+        let err = run(&args("start Test 10 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
+        assert!(err.to_string().contains("rejected"), "{err}");
+    }
+
+    #[test]
+    fn read_saves_the_readings_as_csv() {
+        // a file name that is not UTF-8 is used as it is
+        let path = scratch(b"m\xe4rz.csv");
+        let mut fake = holding(&[(230, 450), (-5, 1000)]);
+        let args = [OsString::from("read"), path.clone().into_os_string()];
+        run(&args, utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            csv,
+            "time,temperature_C,humidity_percent\n\
+             2024-03-05T09:15:30+00:00,23.0,45.0\n\
+             2024-03-05T09:16:30+00:00,-0.5,100.0\n"
+        );
+    }
+
+    #[test]
+    fn read_never_overwrites_a_file() {
+        let path = scratch(b"exists.csv");
+        std::fs::write(&path, "earlier readings").unwrap();
+        let err = read(never, &TimeZone::UTC, Some(&path)).unwrap_err();
+        let kept = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((err.kind(), kept.as_str()), (io::ErrorKind::AlreadyExists, "earlier readings"));
+    }
+
+    #[test]
+    fn read_leaves_no_file_when_the_download_fails() {
+        let path = scratch(b"cut-off.csv");
+        let mut fake = holding(&[(230, 450); 3000]);
+        fake.fault = Some(Fault::SilentAfter(5000));
+        let err = read(|| Ok(Logger::new(&mut fake)), &TimeZone::UTC, Some(&path)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn read_names_the_file_it_cannot_create() {
+        let path = scratch(b"no-such-folder").join("readings.csv");
+        let mut fake = holding(&[(230, 450)]);
+        let err = read(|| Ok(Logger::new(&mut fake)), &TimeZone::UTC, Some(&path)).unwrap_err();
+        assert!(err.to_string().contains("no-such-folder"), "{err}");
+    }
+
+    #[test]
+    fn every_command_reports_a_missing_logger() {
+        let gone = || -> io::Result<Logger<FakeLogger>> { Err(io::Error::new(io::ErrorKind::NotFound, "no logger")) };
+        for line in ["info", "read", "start Test 10 50"] {
+            assert_eq!(run(&args(line), utc, gone).unwrap().unwrap_err().kind(), io::ErrorKind::NotFound, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_missing_time_zone_stops_every_command() {
+        let no_tz = || Err(io::Error::other("no time zone"));
+        for line in ["info", "read", "start Test 10 50"] {
+            assert!(run(&args(line), no_tz, never).unwrap().is_err(), "{line}");
+        }
+    }
 }

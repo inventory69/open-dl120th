@@ -26,7 +26,9 @@ pub const MAX_SAMPLES: u32 = 16_000;
 /// written to a unit, so they are not allowed.
 pub const INTERVALS: [u32; 14] = [2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
 const TIMEOUT: Duration = Duration::from_secs(5);
-const BLOCK: usize = 4096;
+pub const BLOCK: usize = 4096;
+/// The configuration record is the first 64 bytes of this block.
+pub const CONFIG_BLOCK: u8 = 0x10;
 
 /// The 64-byte configuration record, kept raw so that bytes we do not
 /// understand survive a read-modify-write unchanged.
@@ -290,11 +292,34 @@ fn invalid_data(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-/// An open connection to a logger.
-pub struct Logger {
+/// An open connection to a logger. Commands go out through `P`'s `Write`
+/// side, answers come back through its `Read` side: USB in real use, a fake
+/// unit in tests.
+pub struct Logger<P = Usb> {
+    port: P,
+}
+
+/// The logger's two bulk endpoints.
+pub struct Usb {
     rx: EndpointRead<Bulk>,
     tx: EndpointWrite<Bulk>,
     _interface: Interface,
+}
+
+impl Read for Usb {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.rx.read(buf)
+    }
+}
+
+impl Write for Usb {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tx.write(buf)
+    }
+    /// Sends what is buffered as one transfer, without a zero-length packet.
+    fn flush(&mut self) -> io::Result<()> {
+        self.tx.flush()
+    }
 }
 
 impl Logger {
@@ -337,29 +362,36 @@ impl Logger {
         let rx = interface.endpoint::<Bulk, In>(ep_in.ok_or_else(missing)?)?.reader(64).with_read_timeout(TIMEOUT);
         let tx = interface.endpoint::<Bulk, Out>(ep_out.ok_or_else(missing)?)?.writer(64).with_write_timeout(TIMEOUT);
 
-        Ok(Logger { rx, tx, _interface: interface })
+        Ok(Logger::new(Usb { rx, tx, _interface: interface }))
+    }
+}
+
+impl<P: Read + Write> Logger<P> {
+    pub fn new(port: P) -> Self {
+        Self { port }
     }
 
-    fn send(&mut self, cmd: &[u8]) -> io::Result<()> {
-        self.tx.write_all(cmd)?;
-        self.tx.flush()
+    fn send(&mut self, msg: &[u8]) -> io::Result<()> {
+        self.port.write_all(msg)?;
+        self.port.flush()
     }
 
     fn read_memory(&mut self, block: u8, packets: u8, out: &mut [u8]) -> io::Result<()> {
         self.send(&[0x00, block, packets])?;
-        // 02 xx yy; vdl120 guesses that xx yy is a status
+        // 02 xx yy; vdl120 guesses that xx yy is a status. The whole answer
+        // must be read: a unit left with unread data hangs until a USB reset.
         let mut header = [0u8; 3];
-        self.rx.read_exact(&mut header)?;
+        self.port.read_exact(&mut header)?;
         if header[0] != 0x02 {
             return Err(invalid_data(format!("logger answered {header:02x?} instead of a data header")));
         }
-        self.rx.read_exact(&mut out[..packets as usize * 64])
+        self.port.read_exact(&mut out[..packets as usize * 64])
     }
 
     /// Note: according to vdl120, reading the configuration stops a running measurement.
     pub fn read_config(&mut self) -> io::Result<Config> {
         let mut raw = [0u8; 64];
-        self.read_memory(0x10, 1, &mut raw)?;
+        self.read_memory(CONFIG_BLOCK, 1, &mut raw)?;
         Ok(Config::from_bytes(raw))
     }
 
@@ -394,7 +426,7 @@ impl Logger {
         self.send(&[0x01, 0x40, 0x00])?;
         self.send(config.as_bytes())?;
         let mut ack = [0u8; 1];
-        self.rx.read_exact(&mut ack)?;
+        self.port.read_exact(&mut ack)?;
         if ack[0] != 0xff {
             return Err(io::Error::other(format!("logger rejected the configuration (code {:#04x})", ack[0])));
         }
@@ -410,6 +442,7 @@ pub fn now_civil(tz: &TimeZone) -> DateTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::{FakeLogger, Fault};
     use jiff::civil::date;
 
     /// A made-up config record in the layout the original software writes.
@@ -483,6 +516,9 @@ mod tests {
         s.temp_limits = (f32::NAN, 30.0);
         assert!(s.validate().is_err());
         s.temp_limits = (0.0, 30.0);
+        s.led_interval_secs = 15;
+        assert!(s.validate().unwrap_err().contains("LED"));
+        s.led_interval_secs = 10;
         assert_eq!(s.validate(), Ok(()));
     }
 
@@ -497,6 +533,10 @@ mod tests {
         assert_eq!(s.validate(), Ok(()));
         assert_eq!((s.temp_limits, s.humidity_limits), ((32.0, 104.0), (35.0, 75.0)));
         assert_eq!(Setup::from_config(&Config::from_bytes([0xff; 64])).name, "");
+        // NaN limits in Celsius
+        let mut raw = [0xff; 64];
+        raw[33] = 0;
+        assert_eq!(Setup::from_config(&Config::from_bytes(raw)).temp_limits, (0.0, 40.0));
     }
 
     #[test]
@@ -516,5 +556,130 @@ mod tests {
     #[test]
     fn decode_rejects_time_stamps_out_of_range() {
         assert_eq!(decode_samples(&[0; 8], 2, Timestamp::MAX, 1), None);
+    }
+
+    /// `sample_config` with `n` made-up readings recorded.
+    fn recorded(n: u32) -> (Config, Vec<(i16, i16)>) {
+        let mut raw = *sample_config().as_bytes();
+        raw[8..12].copy_from_slice(&n.to_le_bytes());
+        let samples = (0..n as i16).map(|i| (i % 700 - 200, i % 1001)).collect();
+        (Config::from_bytes(raw), samples)
+    }
+
+    #[test]
+    fn reads_config() {
+        let mut fake = FakeLogger::new(&sample_config(), &[]);
+        assert_eq!(Logger::new(&mut fake).read_config().unwrap(), sample_config());
+        assert_eq!(fake.received, [[0x00, 0x10, 0x01]]);
+    }
+
+    #[test]
+    fn reads_all_samples_in_whole_blocks() {
+        let (config, samples) = recorded(MAX_SAMPLES);
+        let mut fake = FakeLogger::new(&config, &samples);
+        let mut logger = Logger::new(&mut fake);
+        let mut progress = Vec::new();
+        let read = logger.read_samples(&config, &TimeZone::UTC, |done, total| progress.push((done, total))).unwrap();
+        // the unit still answers, so the last block, only partly used, was read in full
+        assert_eq!(logger.read_config().unwrap(), config);
+
+        assert!(read.iter().map(|s| (s.temp_tenths, s.humidity_tenths)).eq(samples));
+        let start = config.start(&TimeZone::UTC).unwrap();
+        assert_eq!(read[15_999].time, start + SignedDuration::from_secs(15_999 * 600));
+        let blocks: Vec<Vec<u8>> = (0..16).map(|b| vec![0x00, b, 0x40]).collect();
+        assert_eq!(fake.received[..16], blocks);
+        assert_eq!(progress.len(), 16);
+        assert_eq!((progress[0], progress[15]), ((1024, 16_000), (16_000, 16_000)));
+    }
+
+    #[test]
+    fn reads_nothing_when_nothing_is_recorded() {
+        // a fresh unit may hold no valid start time either
+        let mut raw = *recorded(0).0.as_bytes();
+        raw[28] = 0;
+        let config = Config::from_bytes(raw);
+        let mut fake = FakeLogger::new(&config, &[]);
+        assert!(Logger::new(&mut fake).read_samples(&config, &TimeZone::UTC, |_, _| {}).unwrap().is_empty());
+        assert!(fake.received.is_empty());
+    }
+
+    #[test]
+    fn refuses_readings_it_cannot_time_stamp() {
+        // interval 0, an interval of more than a day, a year jiff cannot hold
+        for (at, value) in [(12, 0u32), (12, 86_401), (16, 70_000)] {
+            let (config, samples) = recorded(5);
+            let mut raw = *config.as_bytes();
+            raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            let config = Config::from_bytes(raw);
+            let mut fake = FakeLogger::new(&config, &samples);
+            let err = Logger::new(&mut fake).read_samples(&config, &TimeZone::UTC, |_, _| {}).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+            assert!(fake.received.is_empty(), "fails before the download");
+        }
+    }
+
+    #[test]
+    fn refuses_time_stamps_past_the_year_9999() {
+        let (config, samples) = recorded(5);
+        let mut raw = *config.as_bytes();
+        raw[12..16].copy_from_slice(&86_400u32.to_le_bytes());
+        raw[16..20].copy_from_slice(&9999u32.to_le_bytes());
+        raw[28..33].copy_from_slice(&[12, 30, 0, 0, 0]);
+        let config = Config::from_bytes(raw);
+        let mut fake = FakeLogger::new(&config, &samples);
+        let err = Logger::new(&mut fake).read_samples(&config, &TimeZone::UTC, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "{err}");
+    }
+
+    #[test]
+    fn writes_config_and_checks_the_answer() {
+        let old = sample_config();
+        let setup = Setup { name: "New".into(), ..Setup::from_config(&old) };
+        let new = old.with_setup(&setup, date(2026, 1, 2).at(3, 4, 5, 0)).unwrap();
+        let mut fake = FakeLogger::new(&old, &[]);
+        Logger::new(&mut fake).write_config(&new).unwrap();
+        assert_eq!(fake.received, [&[0x01, 0x40, 0x00][..], new.as_bytes()]);
+        assert_eq!(fake.config(), new);
+
+        let mut fake = FakeLogger::new(&old, &[]);
+        fake.fault = Some(Fault::RejectWrite(0x00));
+        let err = Logger::new(&mut fake).write_config(&new).unwrap_err();
+        assert!(err.to_string().contains("rejected the configuration (code 0x00)"), "{err}");
+
+        fake.fault = Some(Fault::Disconnected);
+        assert_eq!(Logger::new(&mut fake).write_config(&new).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn a_cut_off_download_leaves_the_unit_stuck_until_a_reset() {
+        let (config, samples) = recorded(MAX_SAMPLES);
+        let mut fake = FakeLogger::new(&config, &samples);
+        // the unit goes quiet in the middle of the second block
+        fake.fault = Some(Fault::SilentAfter(2 * (3 + BLOCK) - 1000));
+        let mut blocks_done = 0;
+        let err = Logger::new(&mut fake).read_samples(&config, &TimeZone::UTC, |_, _| blocks_done += 1).unwrap_err();
+        assert_eq!((err.kind(), blocks_done), (io::ErrorKind::TimedOut, 1));
+
+        fake.fault = None;
+        assert_eq!(Logger::new(&mut fake).read_config().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        fake.reset(); // what Logger::open does to a real unit
+        assert_eq!(Logger::new(&mut fake).read_config().unwrap(), config);
+    }
+
+    #[test]
+    fn reports_broken_answers() {
+        let cases = [
+            (Fault::SilentAfter(2), io::ErrorKind::TimedOut), // header cut short
+            (Fault::SilentAfter(3 + 10), io::ErrorKind::TimedOut), // record cut short
+            (Fault::AllFf, io::ErrorKind::InvalidData),
+            (Fault::Stall, io::ErrorKind::ConnectionReset),
+            (Fault::Disconnected, io::ErrorKind::ConnectionAborted),
+        ];
+        for (fault, kind) in cases {
+            let mut fake = FakeLogger::new(&sample_config(), &[]);
+            fake.fault = Some(fault);
+            let err = Logger::new(&mut fake).read_config().unwrap_err();
+            assert_eq!(err.kind(), kind, "{fault:?}: {err}");
+        }
     }
 }

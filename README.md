@@ -79,6 +79,16 @@ Pitfalls found on a real unit:
   that repeats when the clocks go back is read as the earlier of the two hours, so its time stamps are one hour early.
   The record holds nothing that tells the two apart.
 
+## Development
+
+```sh
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+```
+
+The tests need no logger: the protocol and every command run against an in-memory fake unit (`src/fake.rs`) that
+answers like a real one and can time out, stall, disappear, return `0xff`, reject a configuration or hang after a
+transfer that was cut off. Only the USB code itself (`Logger::open`) needs a real unit.
+
 ## Credits
 
 The protocol was reverse engineered by [vdl120](https://sourceforge.net/projects/vdl120/) (public domain), with
