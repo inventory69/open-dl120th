@@ -328,15 +328,24 @@ impl Write for Usb {
     }
 }
 
+/// The first logger in the system's device list. Only the list is read, the
+/// logger itself is not touched.
+fn find() -> io::Result<nusb::DeviceInfo> {
+    nusb::list_devices()
+        .wait()?
+        .find(|d| d.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&d.product_id()))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found"))
+}
+
+/// Whether a logger is plugged in, without talking to it (that could stop a
+/// running measurement).
+pub fn plugged_in() -> bool {
+    find().is_ok()
+}
+
 impl Logger {
     /// Open the first logger found. `ErrorKind::NotFound` if none is plugged in.
     pub fn open() -> io::Result<Logger> {
-        let find = || -> io::Result<nusb::DeviceInfo> {
-            nusb::list_devices()
-                .wait()?
-                .find(|d| d.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&d.product_id()))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found"))
-        };
         // newer units are claimed by the cp210x serial driver on Linux
         let claim = |device: &nusb::Device| {
             device.detach_and_claim_interface(0).wait().map_err(|e| match e.kind() {

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Data Logger
+Name[de]=Datenlogger
+GenericName=Temperature and Humidity Logger
+GenericName[de]=Temperatur- und Feuchtelogger
+Comment=Read the Voltcraft DL-120TH, start measurements, look at the curves
+Comment[de]=Voltcraft DL-120TH auslesen, Messungen starten, Kurven ansehen
+Keywords=DL-120TH;Voltcraft;temperature;humidity;logger;Temperatur;Luftfeuchte;
+Exec=dl120th
+Icon=dl120th
+Terminal=false
+Categories=Utility;
+StartupWMClass=dl120th

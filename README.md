@@ -3,10 +3,32 @@
 A Linux program for the **Voltcraft DL-120TH** USB temperature and humidity data logger. The vendor software only
 ever ran on old Windows versions; this replaces it.
 
-Status: early. The command line reads the logger's settings and all readings and starts a new measurement; a
-graphical interface is planned.
+Status: early. A window (German) and a command line read the logger's settings and all readings and start a new
+measurement.
 
-## Usage
+## Window
+
+`dl120th` without arguments opens the window. Its texts are German, written for people who do not use a terminal.
+
+- **Messwerte holen** reads all readings and saves them as CSV in the folder `Datenlogger` inside the documents
+  folder (`xdg-user-dir DOCUMENTS`), named after the measurement and its start time. Reading the same readings again
+  saves no second copy; a file is never overwritten.
+- **Neue Messung starten** asks for a name, the interval (with how long the memory lasts), immediate or button start
+  and the alarm limits. It reads and saves the readings on the logger first and starts nothing if that fails.
+- **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
+  and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
+  of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file.
+- The window reads the logger only when a button is pressed, never just because it is plugged in, and says to
+  unplug it afterwards, because the logger runs its battery down on USB.
+
+To have it in the application menu, with its icon:
+
+```sh
+install -Dm644 packaging/dl120th.desktop ~/.local/share/applications/dl120th.desktop
+install -Dm644 packaging/dl120th.svg ~/.local/share/icons/hicolor/scalable/apps/dl120th.svg
+```
+
+## Command line
 
 ```sh
 dl120th info                  # settings of the plugged-in logger, with the raw 64-byte record
@@ -21,6 +43,7 @@ dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
   LED setting are kept from the logger (or set to defaults if the logger holds none, or limits that are not whole
   numbers). If the logger still holds readings, `start` refuses until you save them with `read` and add `--force`.
 - Only one program can use the logger at a time; a second one reports that it is in use.
+- The CSV files of `read` and of the window are the same format, so the window lists files saved with `read` too.
 
 To use the logger without `sudo`, install the udev rule and plug the logger in again:
 
@@ -77,6 +100,11 @@ Pitfalls found on a real unit:
 
 ## Limits
 
+- The window always records the full 16,000 readings in °C. Other counts and °F are for `dl120th start`.
+- If the old readings cannot be read or saved, the window starts no new measurement. `dl120th start --force` can
+  still start one, without saving.
+- The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
+- The window is German only.
 - Writing a configuration is proven on one unit. No vendor software exists any more to repair a logger, so the
   record `start` writes was cross-checked against other implementations: it is the same as
   [patrabu/dl120th](https://github.com/patrabu/dl120th) writes, and the same as the Android app
@@ -98,9 +126,11 @@ Pitfalls found on a real unit:
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
 ```
 
-The tests need no logger: the protocol and every command run against an in-memory fake unit (`src/fake.rs`) that
-answers like a real one and can time out, stall, disappear, return `0xff`, reject a configuration or hang after a
-transfer that was cut off. Only the USB code itself (`Logger::open`) needs a real unit.
+The tests need no logger: the protocol, every command and the window run against an in-memory fake unit
+(`src/fake.rs`) that answers like a real one and can time out, stall, disappear, return `0xff`, reject a
+configuration or hang after a transfer that was cut off. Only the USB code itself (`Logger::open`) needs a real unit.
+The window tests use [egui_kittest](https://crates.io/crates/egui_kittest) through the accessibility tree, without a
+GPU; they check behaviour, not pixels.
 
 ## Credits
 

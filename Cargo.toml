@@ -4,5 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+eframe = "0.38"
+egui_plot = "0.39"
+image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = "1"
 nusb = "0.2"
+
+[dev-dependencies]
+egui_kittest = "0.38"

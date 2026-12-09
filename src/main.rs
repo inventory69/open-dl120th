@@ -1,6 +1,9 @@
+mod chart;
 #[cfg(test)]
 mod fake;
+mod gui;
 mod logger;
+mod store;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -14,6 +17,7 @@ use logger::{Config, Logger, Setup};
 
 const USAGE: &str = "\
 usage:
+  dl120th                         open the window
   dl120th info                    show the logger's settings
   dl120th read [FILE]             download all readings as CSV (to a new FILE or stdout)
   dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
@@ -25,6 +29,15 @@ usage:
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        return match gui::run(local_tz().map_err(|e| e.to_string())) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: cannot open the window: {e}\n{USAGE}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&args, local_tz, Logger::open) {
         None => {
             eprintln!("{USAGE}");
@@ -139,13 +152,7 @@ fn download<P: Read + Write>(open: impl FnOnce() -> io::Result<Logger<P>>, tz: &
     let config = logger.read_config()?;
     let samples = logger.read_samples(&config, tz, |done, total| eprint!("\r{done}/{total}"))?;
     eprintln!();
-    let unit = if config.fahrenheit() { "F" } else { "C" };
-    let mut csv = format!("time,temperature_{unit},humidity_percent\n");
-    for s in &samples {
-        let t = s.time.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%dT%H:%M:%S%:z");
-        csv += &format!("{t},{:.1},{:.1}\n", s.temp(), s.humidity());
-    }
-    Ok(csv)
+    Ok(store::to_csv(&config, &samples, tz))
 }
 
 fn start<P: Read + Write>(

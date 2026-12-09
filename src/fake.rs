@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::sync::{Arc, Mutex};
 
 use crate::logger::{BLOCK, CONFIG_BLOCK, Config};
 
@@ -150,5 +151,34 @@ impl Read for FakeLogger {
         }
         self.answered += n;
         Ok(n)
+    }
+}
+
+/// One fake unit shared between a test and the thread that talks to it, the
+/// way the GUI talks to a logger.
+#[derive(Clone)]
+pub struct SharedFake(pub Arc<Mutex<FakeLogger>>);
+
+impl SharedFake {
+    pub fn new(fake: FakeLogger) -> Self {
+        Self(Arc::new(Mutex::new(fake)))
+    }
+    pub fn get(&self) -> std::sync::MutexGuard<'_, FakeLogger> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl Read for SharedFake {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.get().read(buf)
+    }
+}
+
+impl Write for SharedFake {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.get().write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
