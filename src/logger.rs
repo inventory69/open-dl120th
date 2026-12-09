@@ -218,14 +218,17 @@ impl Setup {
     fn temp_max(&self) -> f32 {
         if self.fahrenheit { 158.0 } else { 70.0 }
     }
+    /// Whole numbers only: every other implementation writes just the upper
+    /// half of the f32 (vdl120's lookup table), so only those are known to work.
+    fn limits_ok((lo, hi): (f32, f32), max: f32) -> bool {
+        let ok = |v: f32| v.fract() == 0.0 && v <= max;
+        ok(lo) && ok(hi) && lo <= hi
+    }
     fn temp_ok(&self) -> bool {
-        let range = -40.0..=self.temp_max();
-        let (lo, hi) = self.temp_limits;
-        range.contains(&lo) && range.contains(&hi) && lo <= hi
+        self.temp_limits.0 >= -40.0 && Self::limits_ok(self.temp_limits, self.temp_max())
     }
     fn humidity_ok(&self) -> bool {
-        let (lo, hi) = self.humidity_limits;
-        (0.0..=100.0).contains(&lo) && (0.0..=100.0).contains(&hi) && lo <= hi
+        self.humidity_limits.0 >= 0.0 && Self::limits_ok(self.humidity_limits, 100.0)
     }
     fn led_ok(&self) -> bool {
         [10, 20, 30].contains(&self.led_interval_secs)
@@ -243,10 +246,13 @@ impl Setup {
             return Err(format!("interval must be one of {} seconds", list.join(", ")));
         }
         if !self.temp_ok() {
-            return Err(format!("temperature limits must be within -40 to {}, low <= high", self.temp_max()));
+            return Err(format!(
+                "temperature limits must be whole numbers from -40 to {}, low <= high",
+                self.temp_max()
+            ));
         }
         if !self.humidity_ok() {
-            return Err("humidity limits must be within 0 to 100, low <= high".into());
+            return Err("humidity limits must be whole numbers from 0 to 100, low <= high".into());
         }
         if !self.led_ok() {
             return Err("LED interval must be 10, 20 or 30 seconds".into());
@@ -514,6 +520,10 @@ mod tests {
         assert!(s.validate().is_err());
         s.interval_secs = 60;
         s.temp_limits = (f32::NAN, 30.0);
+        assert!(s.validate().is_err());
+        s.temp_limits = (0.0, 22.5);
+        assert!(s.validate().unwrap_err().contains("whole numbers"));
+        s.temp_limits = (-41.0, 30.0);
         assert!(s.validate().is_err());
         s.temp_limits = (0.0, 30.0);
         s.led_interval_secs = 15;

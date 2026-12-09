@@ -73,24 +73,39 @@ fn local_tz() -> io::Result<TimeZone> {
 
 fn info<P: Read + Write>(open: impl FnOnce() -> io::Result<Logger<P>>, tz: &TimeZone) -> io::Result<()> {
     let config = open()?.read_config()?;
-    print_config(&config, tz);
+    print!("{}", config_text(&config, tz));
     Ok(())
 }
 
-fn print_config(c: &Config, tz: &TimeZone) {
+/// The settings as `info` shows them, with the raw record for bug reports and backups.
+fn config_text(c: &Config, tz: &TimeZone) -> String {
     let unit = if c.fahrenheit() { "°F" } else { "°C" };
     let start = c
         .start(tz)
         .map_or("invalid".into(), |t| t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d %H:%M:%S").to_string());
     let (tl, th) = c.temp_limits();
     let (hl, hh) = c.humidity_limits();
-    println!("name:        {}", c.name());
-    println!("started:     {start}{}", if c.start_by_button() { " (start by button)" } else { "" });
-    println!("interval:    {} s", c.interval_secs());
-    println!("recorded:    {} of {}", c.samples_recorded(), c.samples_configured());
-    println!("temp limits: {tl} to {th} {unit}");
-    println!("rh limits:   {hl} to {hh} %");
-    println!("led:         every {} s, alarm {}", c.led_interval_secs(), if c.led_alarm() { "on" } else { "off" });
+    let mut text = format!(
+        "name:        {}\n\
+         started:     {start}{}\n\
+         interval:    {} s\n\
+         recorded:    {} of {}\n\
+         temp limits: {tl} to {th} {unit}\n\
+         rh limits:   {hl} to {hh} %\n\
+         led:         every {} s, alarm {}\n",
+        c.name(),
+        if c.start_by_button() { " (start by button)" } else { "" },
+        c.interval_secs(),
+        c.samples_recorded(),
+        c.samples_configured(),
+        c.led_interval_secs(),
+        if c.led_alarm() { "on" } else { "off" },
+    );
+    for (i, row) in c.as_bytes().chunks(16).enumerate() {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        text += &format!("{:13}{}\n", if i == 0 { "raw:" } else { "" }, hex.join(" "));
+    }
+    text
 }
 
 fn read<P: Read + Write>(
@@ -170,7 +185,7 @@ fn start<P: Read + Write>(
     logger.write_config(&new)?;
     // Show what was written. Reading it back would stop the measurement that
     // has just started (vdl120: reading the settings stops a measurement).
-    print_config(&new, tz);
+    print!("{}", config_text(&new, tz));
     Ok(())
 }
 
@@ -234,6 +249,26 @@ mod tests {
         let mut fake = holding(&[]);
         run(&args("info"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
         assert_eq!(fake.received, [[0x00, 0x10, 0x01]]);
+    }
+
+    #[test]
+    fn info_shows_the_settings_and_the_raw_record() {
+        let mut raw = *holding(&[(230, 450); 3]).config().as_bytes();
+        raw[34] |= 0x60; // bits nobody knows: the raw rows show them
+        assert_eq!(
+            config_text(&Config::from_bytes(raw), &TimeZone::UTC),
+            "name:        Old\n\
+             started:     2024-03-05 09:15:30\n\
+             interval:    60 s\n\
+             recorded:    3 of 16000\n\
+             temp limits: 0 to 40 °C\n\
+             rh limits:   35 to 75 %\n\
+             led:         every 30 s, alarm off\n\
+             raw:         ce 00 00 00 80 3e 00 00 03 00 00 00 3c 00 00 00\n\
+             \x20            e8 07 00 00 00 00 00 00 00 00 20 42 03 05 09 0f\n\
+             \x20            1e 00 7e 4f 6c 64 00 00 00 00 00 00 00 00 00 00\n\
+             \x20            00 00 00 02 00 00 0c 42 00 00 96 42 ce 00 00 00\n"
+        );
     }
 
     #[test]
