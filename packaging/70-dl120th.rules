@@ -1,0 +1,4 @@
+# Voltcraft DL-120TH: let the logged-in user access the logger without sudo.
+# 10c4:0003 older units, 10c4:ea61 newer units (Silabs USBXpress).
+SUBSYSTEM=="usb", ATTR{idVendor}=="10c4", ATTR{idProduct}=="0003", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea61", TAG+="uaccess"

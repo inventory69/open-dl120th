@@ -1,0 +1,85 @@
+# dl120th
+
+A Linux program for the **Voltcraft DL-120TH** USB temperature and humidity data logger. The vendor software only
+ever ran on old Windows versions; this replaces it.
+
+Status: early. The command line reads the logger's settings and all readings; a graphical interface is planned.
+
+## Usage
+
+```sh
+dl120th info                  # settings of the plugged-in logger
+dl120th read readings.csv     # all readings as CSV (time with UTC offset, temperature, humidity)
+dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
+                              # start a new measurement; ERASES the readings on the logger
+```
+
+- `read` never overwrites a file; it refuses a name that already exists.
+- `start` checks its arguments before it touches the logger. The interval is one of the values the vendor software
+  offered: 2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10800, 21600, 43200 or 86400 seconds. Alarm limits and the
+  LED setting are kept from the logger (or set to defaults if the logger holds none). If the logger still holds
+  readings, `start` refuses until you save them with `read` and add `--force`.
+- Only one program can use the logger at a time; a second one reports that it is in use.
+
+To use the logger without `sudo`, install the udev rule and plug the logger in again:
+
+```sh
+sudo install -m 644 packaging/70-dl120th.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+## Protocol
+
+All values are little endian. Commands are three bytes `[op, block, packets]`:
+
+| Command | Meaning | Answer |
+|---|---|---|
+| `00 BB PP` | read `PP` packets of 64 bytes from address `BB * 4096` | header `02 xx yy`, then the data |
+| `00 10 01` | read the configuration (address `0x10000`) | header `02 xx yy`, 64 bytes |
+| `01 40 00` + 64 bytes | write the configuration | 1 byte, `0xff` = accepted |
+
+Samples are 4 bytes each, from address 0: temperature and relative humidity as `i16` in tenths. The time of each
+sample is the stored start time plus `n * interval`; the start time is the local wall-clock time of the computer
+that configured the logger.
+
+Configuration record (64 bytes):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | `0xce` when writing |
+| 4 | u32 | samples to record (max 16000) |
+| 8 | u32 | samples recorded |
+| 12 | u32 | interval in seconds |
+| 16 | u32 | year of the start time |
+| 20, 24 | f32 | temperature alarm low, high |
+| 28..32 | u8 × 5 | month, day, hour, minute, second of the start time |
+| 33 | u8 | bit 0: Fahrenheit |
+| 34 | u8 | `0x80` LED alarm, `0x1f` LED blink interval (10, 20, 30 s), `0x60` unknown (kept) |
+| 35 | 16 bytes | name, NUL-padded |
+| 51 | u8 | 1 = start by button, 2 = start immediately |
+| 52, 56 | f32 | humidity alarm low, high |
+| 60 | u32 | `0xce` when writing |
+
+Pitfalls found on a real unit:
+
+- Units list their two bulk endpoints in different orders; pick them by direction.
+- A transfer cut off half-way (program closed while reading) leaves the logger stuck until a USB reset, so the
+  program resets the logger every time it connects.
+- The vendor request `0x02` that the vdl120 fork sends after connecting puts some units into a state where every
+  read returns `0xff`. It is not sent.
+
+## Limits
+
+- **`start` is experimental.** Writing a configuration has not yet been tried on a real unit, and no vendor software
+  exists any more to repair a logger that a bad write leaves unusable. Reading is proven on a real unit.
+- Reading the settings may stop a running measurement (reported by vdl120, not yet confirmed here). `start`
+  therefore prints the configuration it wrote instead of reading it back.
+- Only units with USB ID `10c4:0003` have been tested. `10c4:ea61` is recognised but untested.
+- The logger stores the start time as local wall-clock time without a UTC offset. A measurement started in the hour
+  that repeats when the clocks go back is read as the earlier of the two hours, so its time stamps are one hour early.
+  The record holds nothing that tells the two apart.
+
+## Credits
+
+The protocol was reverse engineered by [vdl120](https://sourceforge.net/projects/vdl120/) (public domain), with
+fixes from its [GitLab fork](https://gitlab.com/roeles/vdl120) for reading more than 2048 samples.

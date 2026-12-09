@@ -1,0 +1,520 @@
+//! USB protocol of the Voltcraft DL-120TH temperature/humidity logger.
+//!
+//! Reverse engineered by the vdl120 project (public domain), with fixes from
+//! its GitLab fork. Everything is little endian.
+//!
+//! Commands are 3 bytes: `[op, block, packets]`. Reading memory returns a
+//! 3-byte header followed by `packets * 64` bytes from address `block * 4096`.
+//! The configuration lives at block 0x10, the samples start at block 0.
+
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
+use nusb::io::{EndpointRead, EndpointWrite};
+use nusb::transfer::{Bulk, Direction, In, Out};
+use nusb::{Interface, MaybeFuture};
+
+pub const VENDOR_ID: u16 = 0x10c4;
+/// Older units enumerate as 0x0003, newer ones as 0xea61 (Silabs USBXpress).
+pub const PRODUCT_IDS: [u16; 2] = [0x0003, 0xea61];
+
+pub const MAX_SAMPLES: u32 = 16_000;
+/// The intervals the vendor software offered, in seconds. Others were never
+/// written to a unit, so they are not allowed.
+pub const INTERVALS: [u32; 14] = [2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
+const TIMEOUT: Duration = Duration::from_secs(5);
+const BLOCK: usize = 4096;
+
+/// The 64-byte configuration record, kept raw so that bytes we do not
+/// understand survive a read-modify-write unchanged.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Config {
+    raw: [u8; 64],
+}
+
+impl Config {
+    pub fn from_bytes(raw: [u8; 64]) -> Self {
+        Self { raw }
+    }
+    pub fn as_bytes(&self) -> &[u8; 64] {
+        &self.raw
+    }
+
+    fn u32_at(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.raw[at..at + 4].try_into().unwrap())
+    }
+    fn set_u32(&mut self, at: usize, v: u32) {
+        self.raw[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn f32_at(&self, at: usize) -> f32 {
+        f32::from_le_bytes(self.raw[at..at + 4].try_into().unwrap())
+    }
+    fn set_f32(&mut self, at: usize, v: f32) {
+        self.raw[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    pub fn name(&self) -> String {
+        let field = &self.raw[35..51];
+        let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+        field[..end].iter().map(|&b| b as char).collect()
+    }
+    pub fn samples_configured(&self) -> u32 {
+        self.u32_at(4)
+    }
+    pub fn samples_recorded(&self) -> u32 {
+        self.u32_at(8)
+    }
+    pub fn interval_secs(&self) -> u32 {
+        self.u32_at(12)
+    }
+    pub fn fahrenheit(&self) -> bool {
+        self.raw[33] & 1 == 1
+    }
+    pub fn led_alarm(&self) -> bool {
+        self.raw[34] & 0x80 != 0
+    }
+    pub fn led_interval_secs(&self) -> u8 {
+        self.raw[34] & 0x1f
+    }
+    /// true: logging starts when the button on the logger is pressed.
+    pub fn start_by_button(&self) -> bool {
+        self.raw[51] == 1
+    }
+    pub fn temp_limits(&self) -> (f32, f32) {
+        (self.f32_at(20), self.f32_at(24))
+    }
+    pub fn humidity_limits(&self) -> (f32, f32) {
+        (self.f32_at(52), self.f32_at(56))
+    }
+
+    /// Wall-clock time the measurement was configured, as stored (local time).
+    pub fn start_civil(&self) -> Option<DateTime> {
+        let r = &self.raw;
+        let year = i16::try_from(self.u32_at(16)).ok()?;
+        DateTime::new(year, r[28] as i8, r[29] as i8, r[30] as i8, r[31] as i8, r[32] as i8, 0).ok()
+    }
+
+    /// Start of the measurement as an instant, reading the stored wall clock in `tz`.
+    pub fn start(&self, tz: &TimeZone) -> Option<Timestamp> {
+        Some(self.start_civil()?.to_zoned_datetime(tz.clone()).ok()?.timestamp())
+    }
+
+    /// A new configuration for `setup`, starting at wall-clock time `now`.
+    /// Bytes outside the known fields are kept from `self`.
+    pub fn with_setup(&self, setup: &Setup, now: DateTime) -> Result<Config, String> {
+        setup.validate()?;
+        let mut c = self.clone();
+        c.set_u32(0, 0xce); // 0xce marks a config write, both at start and end
+        c.set_u32(60, 0xce);
+        c.set_u32(4, setup.samples);
+        c.set_u32(8, 0);
+        c.set_u32(12, setup.interval_secs);
+        c.set_u32(16, now.year() as u32);
+        c.raw[28..33].copy_from_slice(&[
+            now.month() as u8,
+            now.day() as u8,
+            now.hour() as u8,
+            now.minute() as u8,
+            now.second() as u8,
+        ]);
+        c.set_f32(20, setup.temp_limits.0);
+        c.set_f32(24, setup.temp_limits.1);
+        c.set_f32(52, setup.humidity_limits.0);
+        c.set_f32(56, setup.humidity_limits.1);
+        c.raw[33] = (c.raw[33] & !1) | setup.fahrenheit as u8;
+        // bits 0x60 have an unknown meaning: keep them
+        c.raw[34] = (c.raw[34] & 0x60) | (setup.led_alarm as u8) << 7 | setup.led_interval_secs;
+        c.raw[35..51].fill(0);
+        c.raw[35..35 + setup.name.len()].copy_from_slice(setup.name.as_bytes());
+        c.raw[51] = if setup.start_by_button { 1 } else { 2 };
+        Ok(c)
+    }
+}
+
+/// What the user can choose for a new measurement.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    pub name: String,
+    pub samples: u32,
+    pub interval_secs: u32,
+    pub start_by_button: bool,
+    pub fahrenheit: bool,
+    pub temp_limits: (f32, f32),
+    pub humidity_limits: (f32, f32),
+    pub led_alarm: bool,
+    pub led_interval_secs: u8,
+}
+
+impl Default for Setup {
+    /// vdl120's defaults; the name has to be chosen by the user.
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            samples: MAX_SAMPLES,
+            interval_secs: 60,
+            start_by_button: false,
+            fahrenheit: false,
+            temp_limits: (0.0, 40.0),
+            humidity_limits: (35.0, 75.0),
+            led_alarm: false,
+            led_interval_secs: 30,
+        }
+    }
+}
+
+impl Setup {
+    /// The current settings of the logger, as a starting point for the next run.
+    /// A field the logger holds no valid value for (blank or garbled record)
+    /// gets the default, so that it cannot block the next start.
+    pub fn from_config(c: &Config) -> Self {
+        let mut s = Self {
+            name: c.name(),
+            samples: c.samples_configured(),
+            interval_secs: c.interval_secs(),
+            start_by_button: c.start_by_button(),
+            fahrenheit: c.fahrenheit(),
+            temp_limits: c.temp_limits(),
+            humidity_limits: c.humidity_limits(),
+            led_alarm: c.led_alarm(),
+            led_interval_secs: c.led_interval_secs(),
+        };
+        let d = Self::default();
+        if !s.name_ok() {
+            s.name = d.name;
+        }
+        if !s.samples_ok() {
+            s.samples = d.samples;
+        }
+        if !s.interval_ok() {
+            s.interval_secs = d.interval_secs;
+        }
+        if !s.temp_ok() {
+            s.temp_limits = if s.fahrenheit { (32.0, 104.0) } else { d.temp_limits };
+        }
+        if !s.humidity_ok() {
+            s.humidity_limits = d.humidity_limits;
+        }
+        if !s.led_ok() {
+            s.led_interval_secs = d.led_interval_secs;
+        }
+        s
+    }
+
+    fn name_ok(&self) -> bool {
+        let n = self.name.len();
+        (1..=16).contains(&n) && self.name.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    }
+    fn samples_ok(&self) -> bool {
+        (1..=MAX_SAMPLES).contains(&self.samples)
+    }
+    fn interval_ok(&self) -> bool {
+        INTERVALS.contains(&self.interval_secs)
+    }
+    fn temp_max(&self) -> f32 {
+        if self.fahrenheit { 158.0 } else { 70.0 }
+    }
+    fn temp_ok(&self) -> bool {
+        let range = -40.0..=self.temp_max();
+        let (lo, hi) = self.temp_limits;
+        range.contains(&lo) && range.contains(&hi) && lo <= hi
+    }
+    fn humidity_ok(&self) -> bool {
+        let (lo, hi) = self.humidity_limits;
+        (0.0..=100.0).contains(&lo) && (0.0..=100.0).contains(&hi) && lo <= hi
+    }
+    fn led_ok(&self) -> bool {
+        [10, 20, 30].contains(&self.led_interval_secs)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.name_ok() {
+            return Err("name must be 1 to 16 plain ASCII characters".into());
+        }
+        if !self.samples_ok() {
+            return Err(format!("number of samples must be 1 to {MAX_SAMPLES}"));
+        }
+        if !self.interval_ok() {
+            let list: Vec<String> = INTERVALS.iter().map(u32::to_string).collect();
+            return Err(format!("interval must be one of {} seconds", list.join(", ")));
+        }
+        if !self.temp_ok() {
+            return Err(format!("temperature limits must be within -40 to {}, low <= high", self.temp_max()));
+        }
+        if !self.humidity_ok() {
+            return Err("humidity limits must be within 0 to 100, low <= high".into());
+        }
+        if !self.led_ok() {
+            return Err("LED interval must be 10, 20 or 30 seconds".into());
+        }
+        Ok(())
+    }
+}
+
+/// One reading. Values are in tenths, as the logger stores them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sample {
+    pub time: Timestamp,
+    pub temp_tenths: i16,
+    pub humidity_tenths: i16,
+}
+
+impl Sample {
+    pub fn temp(&self) -> f64 {
+        self.temp_tenths as f64 / 10.0
+    }
+    pub fn humidity(&self) -> f64 {
+        self.humidity_tenths as f64 / 10.0
+    }
+}
+
+/// Decode raw sample memory (4 bytes per sample) into readings `interval` apart.
+/// `None` if a time stamp would fall outside the range of `Timestamp`.
+pub fn decode_samples(mem: &[u8], count: usize, start: Timestamp, interval_secs: u32) -> Option<Vec<Sample>> {
+    mem.chunks_exact(4)
+        .take(count)
+        .enumerate()
+        .map(|(i, b)| {
+            Some(Sample {
+                time: start.checked_add(SignedDuration::from_secs(i as i64 * interval_secs as i64)).ok()?,
+                temp_tenths: i16::from_le_bytes([b[0], b[1]]),
+                humidity_tenths: i16::from_le_bytes([b[2], b[3]]),
+            })
+        })
+        .collect()
+}
+
+fn invalid_data(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// An open connection to a logger.
+pub struct Logger {
+    rx: EndpointRead<Bulk>,
+    tx: EndpointWrite<Bulk>,
+    _interface: Interface,
+}
+
+impl Logger {
+    /// Open the first logger found. `ErrorKind::NotFound` if none is plugged in.
+    pub fn open() -> io::Result<Logger> {
+        let find = || -> io::Result<nusb::DeviceInfo> {
+            nusb::list_devices()
+                .wait()?
+                .find(|d| d.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&d.product_id()))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found"))
+        };
+        // newer units are claimed by the cp210x serial driver on Linux
+        let claim = |device: &nusb::Device| {
+            device.detach_and_claim_interface(0).wait().map_err(|e| match e.kind() {
+                nusb::ErrorKind::Busy => {
+                    io::Error::new(io::ErrorKind::ResourceBusy, "the logger is in use by another program")
+                }
+                _ => e.into(),
+            })
+        };
+        // A transfer cut off earlier (program closed while reading) leaves the
+        // logger stuck until it is reset. Claim it first: a reset goes through
+        // even when another program is reading, and would break its download.
+        let device = find()?.open().wait()?;
+        let interface = claim(&device)?;
+        device.reset().wait()?;
+        drop((interface, device));
+        let device = find()?.open().wait()?;
+        let interface = claim(&device)?;
+
+        // units differ in descriptor order, so pick the endpoints by direction
+        let (mut ep_in, mut ep_out) = (None, None);
+        for ep in interface.descriptor().into_iter().flat_map(|d| d.endpoints().collect::<Vec<_>>()) {
+            match ep.direction() {
+                Direction::In => ep_in = Some(ep.address()),
+                Direction::Out => ep_out = Some(ep.address()),
+            }
+        }
+        let missing = || io::Error::other("logger has unexpected USB endpoints");
+        let rx = interface.endpoint::<Bulk, In>(ep_in.ok_or_else(missing)?)?.reader(64).with_read_timeout(TIMEOUT);
+        let tx = interface.endpoint::<Bulk, Out>(ep_out.ok_or_else(missing)?)?.writer(64).with_write_timeout(TIMEOUT);
+
+        Ok(Logger { rx, tx, _interface: interface })
+    }
+
+    fn send(&mut self, cmd: &[u8]) -> io::Result<()> {
+        self.tx.write_all(cmd)?;
+        self.tx.flush()
+    }
+
+    fn read_memory(&mut self, block: u8, packets: u8, out: &mut [u8]) -> io::Result<()> {
+        self.send(&[0x00, block, packets])?;
+        // 02 xx yy; vdl120 guesses that xx yy is a status
+        let mut header = [0u8; 3];
+        self.rx.read_exact(&mut header)?;
+        if header[0] != 0x02 {
+            return Err(invalid_data(format!("logger answered {header:02x?} instead of a data header")));
+        }
+        self.rx.read_exact(&mut out[..packets as usize * 64])
+    }
+
+    /// Note: according to vdl120, reading the configuration stops a running measurement.
+    pub fn read_config(&mut self) -> io::Result<Config> {
+        let mut raw = [0u8; 64];
+        self.read_memory(0x10, 1, &mut raw)?;
+        Ok(Config::from_bytes(raw))
+    }
+
+    /// Read all recorded samples. `progress(done, total)` is called after each block.
+    pub fn read_samples(
+        &mut self,
+        config: &Config,
+        tz: &TimeZone,
+        mut progress: impl FnMut(usize, usize),
+    ) -> io::Result<Vec<Sample>> {
+        let count = config.samples_recorded().min(MAX_SAMPLES) as usize;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let interval = config.interval_secs();
+        if !(1..=86_400).contains(&interval) {
+            return Err(invalid_data(format!("logger reports an interval of {interval} s")));
+        }
+        let start = config.start(tz).ok_or_else(|| invalid_data("logger has no valid start time".into()))?;
+        let blocks = (count * 4).div_ceil(BLOCK);
+        let mut mem = vec![0u8; blocks * BLOCK];
+        for (b, chunk) in mem.chunks_exact_mut(BLOCK).enumerate() {
+            self.read_memory(b as u8, 0x40, chunk)?;
+            progress(((b + 1) * BLOCK / 4).min(count), count);
+        }
+        decode_samples(&mem, count, start, interval)
+            .ok_or_else(|| invalid_data("time stamps of the readings are out of range".into()))
+    }
+
+    /// Write a new configuration. This erases the recorded samples.
+    pub fn write_config(&mut self, config: &Config) -> io::Result<()> {
+        self.send(&[0x01, 0x40, 0x00])?;
+        self.send(config.as_bytes())?;
+        let mut ack = [0u8; 1];
+        self.rx.read_exact(&mut ack)?;
+        if ack[0] != 0xff {
+            return Err(io::Error::other(format!("logger rejected the configuration (code {:#04x})", ack[0])));
+        }
+        Ok(())
+    }
+}
+
+/// Today's wall-clock time in `tz`, the way the logger wants it.
+pub fn now_civil(tz: &TimeZone) -> DateTime {
+    Timestamp::now().to_zoned_datetime(tz.clone()).datetime()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    /// A made-up config record in the layout the original software writes.
+    fn sample_config() -> Config {
+        let mut raw = [0u8; 64];
+        raw[4..8].copy_from_slice(&4000u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&3u32.to_le_bytes());
+        raw[12..16].copy_from_slice(&600u32.to_le_bytes());
+        raw[16..20].copy_from_slice(&2024u32.to_le_bytes());
+        raw[20..24].copy_from_slice(&(-10f32).to_le_bytes());
+        raw[24..28].copy_from_slice(&35f32.to_le_bytes());
+        raw[28..33].copy_from_slice(&[3, 5, 9, 15, 30]);
+        raw[34] = 0x74; // unknown bits 0x60, LED every 20 s
+        raw[35..43].copy_from_slice(b"Cellar 1");
+        raw[51] = 1;
+        raw[52..56].copy_from_slice(&20f32.to_le_bytes());
+        raw[56..60].copy_from_slice(&80f32.to_le_bytes());
+        Config::from_bytes(raw)
+    }
+
+    #[test]
+    fn parses_fields() {
+        let c = sample_config();
+        assert_eq!(c.name(), "Cellar 1");
+        assert_eq!((c.samples_configured(), c.samples_recorded(), c.interval_secs()), (4000, 3, 600));
+        assert_eq!(c.start_civil(), Some(date(2024, 3, 5).at(9, 15, 30, 0)));
+        assert_eq!((c.temp_limits(), c.humidity_limits()), ((-10.0, 35.0), (20.0, 80.0)));
+        assert!(c.start_by_button() && !c.fahrenheit() && !c.led_alarm());
+        assert_eq!(c.led_interval_secs(), 20);
+        // vdl120's lookup table: 40 encodes as 0x4220 in the upper half
+        assert_eq!(40f32.to_le_bytes()[2..], [0x20, 0x42]);
+    }
+
+    #[test]
+    fn setup_round_trips_and_keeps_unknown_bits() {
+        let old = sample_config();
+        let mut s = Setup::from_config(&old);
+        s.name = "Living room".into();
+        s.interval_secs = 60;
+        s.led_alarm = true;
+        s.led_interval_secs = 10;
+        s.start_by_button = false;
+        let now = date(2026, 12, 9).at(10, 5, 0, 0);
+        let new = old.with_setup(&s, now).unwrap();
+        assert_eq!(new.name(), "Living room");
+        assert_eq!((new.interval_secs(), new.samples_recorded()), (60, 0));
+        assert_eq!(new.start_civil(), Some(now));
+        assert!(new.led_alarm() && !new.start_by_button());
+        assert_eq!(new.led_interval_secs(), 10);
+        assert_eq!(new.as_bytes()[34] & 0x60, 0x60, "unknown LED bits kept");
+        assert_eq!(new.as_bytes()[0], 0xce);
+        assert_eq!(new.as_bytes()[60], 0xce);
+        assert_eq!(&new.as_bytes()[35 + 11..51], &[0; 5], "rest of the name zeroed");
+    }
+
+    #[test]
+    fn rejects_bad_setup() {
+        let mut s = Setup::from_config(&sample_config());
+        s.name = "seventeen chars!!".into();
+        assert!(s.validate().is_err());
+        s.name = "ok".into();
+        s.humidity_limits = (80.0, 20.0);
+        assert!(s.validate().is_err());
+        s.humidity_limits = (20.0, 80.0);
+        s.samples = 16_001;
+        assert!(s.validate().is_err());
+        s.samples = 100;
+        s.interval_secs = 1; // never offered by the vendor software
+        assert!(s.validate().is_err());
+        s.interval_secs = 60;
+        s.temp_limits = (f32::NAN, 30.0);
+        assert!(s.validate().is_err());
+        s.temp_limits = (0.0, 30.0);
+        assert_eq!(s.validate(), Ok(()));
+    }
+
+    #[test]
+    fn garbled_config_falls_back_to_defaults() {
+        // blank record: zero interval, samples and LED interval
+        let s = Setup { name: "Test".into(), ..Setup::from_config(&Config::from_bytes([0; 64])) };
+        assert_eq!(s.validate(), Ok(()));
+        assert_eq!((s.samples, s.interval_secs, s.led_interval_secs), (MAX_SAMPLES, 60, 30));
+        // erased flash: NaN limits, Fahrenheit bit set
+        let s = Setup { name: "Test".into(), ..Setup::from_config(&Config::from_bytes([0xff; 64])) };
+        assert_eq!(s.validate(), Ok(()));
+        assert_eq!((s.temp_limits, s.humidity_limits), ((32.0, 104.0), (35.0, 75.0)));
+        assert_eq!(Setup::from_config(&Config::from_bytes([0xff; 64])).name, "");
+    }
+
+    #[test]
+    fn decodes_samples_across_dst() {
+        // Central European rules, spelled out so the test needs no tz database
+        let tz = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        // 26 Oct 2024 23:30 CEST, clocks go back at 03:00 the next morning
+        let start = date(2024, 10, 26).at(23, 30, 0, 0).to_zoned_datetime(tz.clone()).unwrap().timestamp();
+        let mem = [0xe6, 0x00, 0xc2, 0x01, 0xfb, 0xff, 0xe8, 0x03];
+        let s = decode_samples(&mem, 2, start, 4 * 3600).unwrap();
+        assert_eq!((s[0].temp(), s[0].humidity()), (23.0, 45.0));
+        assert_eq!((s[1].temp(), s[1].humidity()), (-0.5, 100.0));
+        // four real hours later is 02:30 winter time, not 03:30
+        assert_eq!(s[1].time.to_zoned_datetime(tz).datetime(), date(2024, 10, 27).at(2, 30, 0, 0));
+    }
+
+    #[test]
+    fn decode_rejects_time_stamps_out_of_range() {
+        assert_eq!(decode_samples(&[0; 8], 2, Timestamp::MAX, 1), None);
+    }
+}
