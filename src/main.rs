@@ -3,6 +3,7 @@ mod chart;
 mod fake;
 mod gui;
 mod logger;
+mod platform;
 mod store;
 
 use std::borrow::Cow;
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: cannot open the window: {e}\n{USAGE}");
+                platform::show_error(&format!("Das Fenster lässt sich nicht öffnen: {e}"));
                 ExitCode::FAILURE
             }
         };
@@ -80,7 +82,7 @@ fn run<P: Read + Write>(
 /// falls back to UTC) would shift every time stamp.
 fn local_tz() -> io::Result<TimeZone> {
     TimeZone::try_system().map_err(|e| {
-        io::Error::other(format!("cannot determine the local time zone ({e}); check TZ and /etc/localtime"))
+        io::Error::other(format!("cannot determine the local time zone ({e}); check TZ and the system settings"))
     })
 }
 
@@ -201,7 +203,6 @@ mod tests {
     use super::*;
     use crate::fake::{FakeLogger, Fault};
     use jiff::civil::date;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
     fn args(line: &str) -> Vec<OsString> {
@@ -225,10 +226,10 @@ mod tests {
     }
 
     /// A file name in the temp dir that is free.
-    fn scratch(name: &[u8]) -> PathBuf {
-        let mut file = format!("dl120th-test-{}-", std::process::id()).into_bytes();
-        file.extend_from_slice(name);
-        let path = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(&file));
+    fn scratch(name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
+        let mut file = OsString::from(format!("dl120th-test-{}-", std::process::id()));
+        file.push(name);
+        let path = std::env::temp_dir().join(file);
         std::fs::remove_file(&path).ok();
         path
     }
@@ -330,10 +331,18 @@ mod tests {
         assert!(err.to_string().contains("rejected"), "{err}");
     }
 
+    /// A valid file name that is no valid Unicode.
+    fn odd_name() -> OsString {
+        #[cfg(not(windows))]
+        return std::os::unix::ffi::OsStringExt::from_vec(b"m\xe4rz.csv".to_vec());
+        #[cfg(windows)]
+        return std::os::windows::ffi::OsStringExt::from_wide(&[0x6d, 0xd800, 0x2e, 0x63, 0x73, 0x76]);
+    }
+
     #[test]
     fn read_saves_the_readings_as_csv() {
-        // a file name that is not UTF-8 is used as it is
-        let path = scratch(b"m\xe4rz.csv");
+        // a file name that is not Unicode is used as it is
+        let path = scratch(odd_name());
         let mut fake = holding(&[(230, 450), (-5, 1000)]);
         let args = [OsString::from("read"), path.clone().into_os_string()];
         run(&args, utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
@@ -349,7 +358,7 @@ mod tests {
 
     #[test]
     fn read_never_overwrites_a_file() {
-        let path = scratch(b"exists.csv");
+        let path = scratch("exists.csv");
         std::fs::write(&path, "earlier readings").unwrap();
         let err = read(never, &TimeZone::UTC, Some(&path)).unwrap_err();
         let kept = std::fs::read_to_string(&path).unwrap();
@@ -359,7 +368,7 @@ mod tests {
 
     #[test]
     fn read_leaves_no_file_when_the_download_fails() {
-        let path = scratch(b"cut-off.csv");
+        let path = scratch("cut-off.csv");
         let mut fake = holding(&[(230, 450); 3000]);
         fake.fault = Some(Fault::SilentAfter(5000));
         let err = read(|| Ok(Logger::new(&mut fake)), &TimeZone::UTC, Some(&path)).unwrap_err();
@@ -369,7 +378,7 @@ mod tests {
 
     #[test]
     fn read_names_the_file_it_cannot_create() {
-        let path = scratch(b"no-such-folder").join("readings.csv");
+        let path = scratch("no-such-folder").join("readings.csv");
         let mut fake = holding(&[(230, 450)]);
         let err = read(|| Ok(Logger::new(&mut fake)), &TimeZone::UTC, Some(&path)).unwrap_err();
         assert!(err.to_string().contains("no-such-folder"), "{err}");

@@ -5,12 +5,10 @@
 //! The logger is only talked to when a button asks for it: reading it ends a
 //! running measurement (vendor manual), and plugged in it drains its battery.
 
-use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -23,7 +21,7 @@ use jiff::tz::TimeZone;
 
 use crate::chart::{CARD_STROKE, Chart, count, day, day_time, days, duration, every, local};
 use crate::logger::{self, Config, INTERVALS, Logger, MAX_SAMPLES, Setup};
-use crate::store;
+use crate::{platform, store};
 
 // KDE's Breeze Light colours
 const WINDOW: Color32 = Color32::from_rgb(0xef, 0xf0, 0xf1);
@@ -51,6 +49,10 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
             .with_title("Datenlogger")
             // matches packaging/dl120th.desktop, so the desktop shows its icon
             .with_app_id("dl120th")
+            // for Windows and X11, which take the icon from the window
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../packaging/dl120th.png")).unwrap_or_default(),
+            )
             .with_maximized(true)
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
@@ -60,18 +62,34 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
-            let device = Device { plugged_in: Box::new(logger::plugged_in), open: Arc::new(Logger::open) };
+            let device = Device { plugged_in: watch(cc.egui_ctx.clone()), open: Arc::new(Logger::open) };
             Ok(Box::new(App::new(device, tz, store::data_dir())))
         }),
     )
 }
 
+/// Check for a logger in the background and wake the window only when one is
+/// plugged in or unplugged: drawing is expensive on computers that have to do
+/// it without a graphics driver.
+fn watch(ctx: egui::Context) -> Box<dyn Fn() -> bool> {
+    let plugged = Arc::new(AtomicBool::new(logger::plugged_in()));
+    let latest = plugged.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(POLL);
+            let now = logger::plugged_in();
+            if latest.swap(now, Ordering::Relaxed) != now {
+                ctx.request_repaint();
+            }
+        }
+    });
+    Box::new(move || plugged.load(Ordering::Relaxed))
+}
+
 /// Light theme, large type in the desktop's font, Breeze colours.
 fn style(ctx: &egui::Context) {
-    // the font KDE uses; egui's own is thin and small
-    let file = Command::new("fc-match").args(["-f", "%{file}", "Noto Sans:style=Regular"]).output().ok();
-    let font = file
-        .map(|out| PathBuf::from(OsStr::from_bytes(&out.stdout)))
+    // egui's own font is thin and small
+    let font = platform::font_file()
         .filter(|path| path.extension().is_some_and(|ext| ["ttf", "otf"].iter().any(|e| ext.eq_ignore_ascii_case(e))));
     if let Some(bytes) = font.and_then(|path| std::fs::read(path).ok()) {
         let mut fonts = egui::FontDefinitions::default();
@@ -127,7 +145,7 @@ fn style(ctx: &egui::Context) {
 
 /// How the window reaches the logger; tests pass a fake unit.
 pub struct Device<P> {
-    /// Whether a logger is plugged in, without talking to it.
+    /// Whether a logger is plugged in, without talking to it; asked every frame.
     pub plugged_in: Box<dyn Fn() -> bool>,
     pub open: Arc<dyn Fn() -> io::Result<Logger<P>> + Send + Sync>,
 }
@@ -217,8 +235,13 @@ fn explain(e: &io::Error) -> String {
         io::ErrorKind::ResourceBusy => {
             "Ein anderes Programm benutzt den Logger. Bitte das andere Programm schließen und nochmal versuchen.".into()
         }
+        // only on Linux
         io::ErrorKind::PermissionDenied => "Kein Zugriff auf den Logger. Bitte den Logger abziehen, wieder anstecken \
              und nochmal versuchen. Hilft das nicht, fehlt die Geräteregel des Programms (udev)."
+            .into(),
+        // only on Windows, where the setup installs the driver
+        io::ErrorKind::Unsupported => "Windows hat noch keinen passenden Treiber für den Logger. Bitte das Setup des \
+             Programms nochmal ausführen, dann den Logger abziehen und wieder anstecken."
             .into(),
         _ => format!(
             "Der Logger antwortet nicht richtig. Bitte den Logger abziehen, wieder anstecken und nochmal versuchen.\n\
@@ -308,7 +331,6 @@ pub struct App<P> {
     /// Why the window cannot work at all.
     fatal: Option<String>,
     plugged: bool,
-    polled_at: Option<f64>,
     job: Option<Job>,
     /// About the logger, below its buttons.
     logger_notice: Option<Notice>,
@@ -344,7 +366,6 @@ impl<P: Read + Write + 'static> App<P> {
             dir,
             fatal,
             plugged: false,
-            polled_at: None,
             job: None,
             logger_notice: None,
             page_notice: None,
@@ -393,17 +414,12 @@ impl<P: Read + Write + 'static> App<P> {
 
     /// Whether a logger is plugged in, and what the task thread reports.
     fn poll(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        if self.polled_at.is_none_or(|at| now - at >= POLL.as_secs_f64()) {
-            self.polled_at = Some(now);
-            let plugged = (self.device.plugged_in)();
-            if plugged != self.plugged {
-                // what was said about the logger no longer applies
-                self.plugged = plugged;
-                self.logger_notice = None;
-            }
+        let plugged = (self.device.plugged_in)();
+        if plugged != self.plugged {
+            // what was said about the logger no longer applies
+            self.plugged = plugged;
+            self.logger_notice = None;
         }
-        ctx.request_repaint_after(POLL);
 
         let mut done = None;
         if let Some(job) = &mut self.job {
@@ -576,8 +592,7 @@ impl<P: Read + Write + 'static> App<P> {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if ui.button("Ordner öffnen").on_hover_text(self.dir.display().to_string()).clicked() {
-                let opened =
-                    std::fs::create_dir_all(&self.dir).and_then(|()| launch(Command::new("xdg-open").arg(&self.dir)));
+                let opened = std::fs::create_dir_all(&self.dir).and_then(|()| platform::open_folder(&self.dir));
                 if let Err(e) = opened {
                     self.page_notice = Notice::new(
                         Tone::Error,
@@ -673,9 +688,7 @@ impl<P: Read + Write + 'static> App<P> {
             Some("Ganze Messung zeigen") => self.reset_view = true,
             Some("Als Bild speichern") => self.picture = Picture::Wanted,
             Some(_) => {
-                let opened =
-                    launch(Command::new("libreoffice").args(["--calc", "--infilter=CSV:44,34,76,1,,1033"]).arg(&path));
-                if let Err(e) = opened {
+                if let Err(e) = platform::open_in_calc(&path, "--infilter=CSV:44,34,76,1,,1033") {
                     self.page_notice = Notice::new(
                         Tone::Error,
                         format!(
@@ -835,14 +848,6 @@ impl<P: Read + Write + 'static> eframe::App for App<P> {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
-}
-
-/// Start a program and let it run on its own.
-fn launch(command: &mut Command) -> io::Result<()> {
-    let mut child = command.spawn()?;
-    // collect it when it exits, or it stays in the process table until we do
-    std::thread::spawn(move || child.wait());
-    Ok(())
 }
 
 /// The label of a row in a form: right-aligned, level with the first line
@@ -1038,6 +1043,17 @@ mod tests {
     }
 
     #[test]
+    fn the_window_draws_nothing_while_nothing_happens() {
+        let mut rig = rig(holding(&[(230, 450), (-5, 1000)]), "idle");
+        let next = |rig: &Rig| rig.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert_eq!(next(&rig), Duration::MAX);
+        // also with a chart on the page and a notice about the logger
+        rig.click("Messwerte holen");
+        rig.finish();
+        assert_eq!(next(&rig), Duration::MAX);
+    }
+
+    #[test]
     fn fetching_saves_the_readings_and_shows_them() {
         let mut rig = rig(holding(&[(230, 450), (-5, 1000)]), "fetch");
         rig.click("Messwerte holen");
@@ -1110,6 +1126,7 @@ mod tests {
             (io::ErrorKind::NotFound, "Kein Logger gefunden"),
             (io::ErrorKind::ResourceBusy, "anderes Programm"),
             (io::ErrorKind::PermissionDenied, "Kein Zugriff"),
+            (io::ErrorKind::Unsupported, "Treiber"),
         ] {
             let mut rig = rig_with(holding(&[]), "errors", Some(kind));
             rig.click("Messwerte holen");

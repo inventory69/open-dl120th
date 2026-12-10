@@ -5,14 +5,13 @@ use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::logger::{Config, Sample};
+use crate::platform;
 
 /// The readings as CSV: time with UTC offset, temperature, humidity.
 pub fn to_csv(config: &Config, samples: &[Sample], tz: &TimeZone) -> String {
@@ -122,9 +121,10 @@ pub fn list(dir: &Path) -> Vec<Measurement> {
 /// Save the readings of the logger named `name` that start at `start` as
 /// "NAME YYYY-MM-DD HH.MM.csv" in `dir`, which is created if needed.
 pub fn save_csv(dir: &Path, name: &str, start: Timestamp, tz: &TimeZone, csv: &str) -> io::Result<PathBuf> {
-    // the logger allows any printable ASCII; a slash would make a folder,
-    // a leading dot a hidden file
-    let name = name.replace('/', "-");
+    // the logger allows any printable ASCII; a slash would make a folder, a
+    // leading dot a hidden file, and Windows forbids the rest (a colon would
+    // even hide the readings in a stream of another file there)
+    let name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
     let name = match name.trim_start_matches('.').trim() {
         "" => "Messung",
         name => name,
@@ -162,16 +162,10 @@ pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Resul
     }
 }
 
-/// `Datenlogger` in the user's documents folder as the desktop names it
-/// (`~/Dokumente` on a German system), in the home folder if it names none.
+/// `Datenlogger` in the user's documents folder, in the home folder if the
+/// desktop names none.
 pub fn data_dir() -> PathBuf {
-    let documents = Command::new("xdg-user-dir")
-        .arg("DOCUMENTS")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout))))
-        .filter(|dir| dir.is_absolute());
+    let documents = platform::documents_dir().filter(|dir| dir.is_absolute());
     documents.or_else(std::env::home_dir).unwrap_or_default().join("Datenlogger")
 }
 
@@ -195,6 +189,10 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).ok();
         }
+    }
+
+    fn list_names(dir: &Path) -> Vec<std::ffi::OsString> {
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect()
     }
 
     fn cet() -> TimeZone {
@@ -254,14 +252,19 @@ pub(crate) mod tests {
         // names that would leave the folder or hide the file
         assert_eq!(save_csv(&folder, "../a/b", start, &cet(), "c").unwrap(), folder.join("-a-b 2026-12-09 14.30.csv"));
         assert_eq!(save_csv(&folder, "..", start, &cet(), "d").unwrap(), folder.join("Messung 2026-12-09 14.30.csv"));
+        // names Windows does not allow
+        let odd = save_csv(&folder, r#"a:b\c*?"<>|"#, start, &cet(), "e").unwrap();
+        assert_eq!(odd, folder.join("a-b-c------ 2026-12-09 14.30.csv"));
+        assert_eq!(list_names(&folder).len(), 5, "every file is in the folder");
     }
 
     #[test]
     fn saving_names_the_folder_it_cannot_create() {
         let dir = Scratch::new("blocked");
         fs::write(dir.0.join("file"), "").unwrap();
-        let err = save_new(&dir.0.join("file").join("sub"), "x", "csv", b"").unwrap_err();
-        assert!(err.to_string().contains("file/sub"), "{err}");
+        let folder = dir.0.join("file").join("sub");
+        let err = save_new(&folder, "x", "csv", b"").unwrap_err();
+        assert!(err.to_string().contains(folder.to_str().unwrap()), "{err}");
     }
 
     #[test]

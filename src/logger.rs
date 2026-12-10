@@ -13,6 +13,8 @@ use std::time::Duration;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+#[cfg(windows)]
+use nusb::Endpoint;
 use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, Direction, In, Out};
 use nusb::{Interface, MaybeFuture};
@@ -26,6 +28,9 @@ pub const MAX_SAMPLES: u32 = 16_000;
 /// written to a unit, so they are not allowed.
 pub const INTERVALS: [u32; 14] = [2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a logger may take to go on with an answer that was cut off.
+#[cfg(windows)]
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 pub const BLOCK: usize = 4096;
 /// The configuration record is the first 64 bytes of this block.
 pub const CONFIG_BLOCK: u8 = 0x10;
@@ -314,6 +319,26 @@ pub struct Usb {
     _interface: Interface,
 }
 
+/// What gets a logger stuck by a cut-off transfer to answer again without a
+/// USB reset (proven on a unit): clear both endpoints, which frees one that
+/// was sent another command meanwhile, then read the rest of the old answer.
+#[cfg(windows)]
+fn restart(
+    mut ep_in: Endpoint<Bulk, In>,
+    mut ep_out: Endpoint<Bulk, Out>,
+) -> io::Result<(EndpointRead<Bulk>, EndpointWrite<Bulk>)> {
+    ep_in.clear_halt().wait()?;
+    ep_out.clear_halt().wait()?;
+    let mut rx = ep_in.reader(64).with_read_timeout(DRAIN_TIMEOUT);
+    // at most one answer: header and data, in packets of 64 bytes
+    for _ in 0..1 + BLOCK / 64 {
+        if rx.read(&mut [0; 64]).is_err() {
+            break;
+        }
+    }
+    Ok((rx, ep_out.writer(64)))
+}
+
 impl Read for Usb {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.rx.read(buf)
@@ -336,13 +361,23 @@ fn find() -> io::Result<nusb::DeviceInfo> {
     nusb::list_devices()
         .wait()?
         .find(|d| d.vendor_id() == VENDOR_ID && PRODUCT_IDS.contains(&d.product_id()))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found"))
+        .ok_or_else(|| {
+            #[cfg(windows)]
+            if plugged_in() {
+                let msg = "Windows has no driver for the logger; run the setup of dl120th again";
+                return io::Error::new(io::ErrorKind::Unsupported, msg);
+            }
+            io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found")
+        })
 }
 
 /// Whether a logger is plugged in, without talking to it (that could stop a
 /// running measurement).
 pub fn plugged_in() -> bool {
-    find().is_ok()
+    #[cfg(not(windows))]
+    return find().is_ok();
+    #[cfg(windows)]
+    return PRODUCT_IDS.iter().any(|&id| crate::platform::usb_present(VENDOR_ID, id));
 }
 
 impl Logger {
@@ -350,22 +385,27 @@ impl Logger {
     pub fn open() -> io::Result<Logger> {
         // newer units are claimed by the cp210x serial driver on Linux
         let claim = |device: &nusb::Device| {
-            device.detach_and_claim_interface(0).wait().map_err(|e| match e.kind() {
-                nusb::ErrorKind::Busy => {
-                    io::Error::new(io::ErrorKind::ResourceBusy, "the logger is in use by another program")
+            device.detach_and_claim_interface(0).wait().map_err(|e| {
+                // WinUSB lets only one program in and denies access to the next
+                let denied = cfg!(windows) && e.os_error() == Some(5);
+                if denied || e.kind() == nusb::ErrorKind::Busy {
+                    return io::Error::new(io::ErrorKind::ResourceBusy, "the logger is in use by another program");
                 }
-                _ => e.into(),
+                e.into()
             })
         };
+        let device = find()?.open().wait()?;
+        let interface = claim(&device)?;
         // A transfer cut off earlier (program closed while reading) leaves the
         // logger stuck until it is reset. Claim it first: a reset goes through
         // even when another program is reading, and would break its download.
-        let device = find()?.open().wait()?;
-        let interface = claim(&device)?;
-        device.reset().wait()?;
-        drop((interface, device));
-        let device = find()?.open().wait()?;
-        let interface = claim(&device)?;
+        // Windows offers no reset; see `restart` for what is done there.
+        #[cfg(not(windows))]
+        let interface = {
+            device.reset().wait()?;
+            drop((interface, device));
+            claim(&find()?.open().wait()?)?
+        };
 
         // units differ in descriptor order, so pick the endpoints by direction
         let (mut ep_in, mut ep_out) = (None, None);
@@ -376,9 +416,13 @@ impl Logger {
             }
         }
         let missing = || io::Error::other("logger has unexpected USB endpoints");
-        let rx = interface.endpoint::<Bulk, In>(ep_in.ok_or_else(missing)?)?.reader(64).with_read_timeout(TIMEOUT);
-        let tx = interface.endpoint::<Bulk, Out>(ep_out.ok_or_else(missing)?)?.writer(64).with_write_timeout(TIMEOUT);
-
+        let ep_in = interface.endpoint::<Bulk, In>(ep_in.ok_or_else(missing)?)?;
+        let ep_out = interface.endpoint::<Bulk, Out>(ep_out.ok_or_else(missing)?)?;
+        #[cfg(not(windows))]
+        let (rx, tx) = (ep_in.reader(64), ep_out.writer(64));
+        #[cfg(windows)]
+        let (rx, tx) = restart(ep_in, ep_out)?;
+        let (rx, tx) = (rx.with_read_timeout(TIMEOUT), tx.with_write_timeout(TIMEOUT));
         Ok(Logger::new(Usb { rx, tx, _interface: interface }))
     }
 }
