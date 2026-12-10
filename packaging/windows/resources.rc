@@ -1,0 +1,22 @@
+// Icon and version of the .exe files; build.sh fills in the version.
+1 ICON "dl120th.ico"
+
+1 VERSIONINFO
+FILEVERSION @NUMBERS@
+PRODUCTVERSION @NUMBERS@
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040704b0"
+        BEGIN
+            VALUE "FileDescription", "Datenlogger"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "ProductName", "dl120th"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0407, 0x04b0
+    END
+END

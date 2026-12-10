@@ -1,12 +1,14 @@
 # dl120th
 
-A Linux program for the **Voltcraft DL-120TH** USB temperature and humidity data logger. The vendor software only
-ever ran on old Windows versions; this replaces it.
+A program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The vendor
+software only ever ran on old Windows versions; this replaces it.
 
 Status: early. A window (German) and a command line read the logger's settings and all readings and start a new
 measurement.
 
 ## Install
+
+### Linux
 
 On openSUSE Tumbleweed, `packaging/rpm.sh` builds an RPM of the last commit in a Tumbleweed container (needs
 Docker; the build itself runs offline from vendored crates and runs the tests). The RPM holds the program, the udev
@@ -20,13 +22,27 @@ sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.1.0-0.x86_64.rpm
 Plug the logger in again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked`
 puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
 
+### Windows
+
+`packaging/windows/build.sh` builds a setup of the last commit in a container (needs Docker):
+`target/windows/dl120th-0.1.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry
+"Datenlogger" in the start menu and the driver package for the logger, and can be removed in the Windows settings;
+the saved measurements stay. The setup is not signed, so Windows warns before it runs.
+
+The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
+brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
+certificate that is deleted again, with its key, as soon as the package is installed. No other tool (Zadig) is needed.
+
+There are two programs in `C:\Program Files\dl120th`: `Datenlogger.exe` opens the window, `dl120th.exe` is the
+command line.
+
 ## Window
 
 `dl120th` without arguments opens the window. Its texts are German, written for people who do not use a terminal.
 
 - **Messwerte holen** reads all readings and saves them as CSV in the folder `Datenlogger` inside the documents
-  folder (`xdg-user-dir DOCUMENTS`), named after the measurement and its start time. Reading the same readings again
-  saves no second copy; a file is never overwritten.
+  folder, named after the measurement and its start time. Reading the same readings again saves no second copy; a file
+  is never overwritten.
 - **Neue Messung starten** asks for a name, the interval (with how long the memory lasts), immediate or button start
   and the alarm limits. It reads and saves the readings on the logger first and starts nothing if that fails.
 - **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
@@ -35,7 +51,7 @@ puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then 
 - The window reads the logger only when a button is pressed, never just because it is plugged in, and says to
   unplug it afterwards, because the logger runs its battery down on USB.
 
-To have it in the application menu, with its icon:
+To have it in the application menu on Linux, with its icon:
 
 ```sh
 install -Dm644 packaging/dl120th.desktop ~/.local/share/applications/dl120th.desktop
@@ -59,7 +75,7 @@ dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
 - Only one program can use the logger at a time; a second one reports that it is in use.
 - The CSV files of `read` and of the window are the same format, so the window lists files saved with `read` too.
 
-To use the logger without `sudo`, install the udev rule and plug the logger in again:
+To use the logger without `sudo` on Linux, install the udev rule and plug the logger in again:
 
 ```sh
 sudo install -m 644 packaging/70-dl120th.rules /etc/udev/rules.d/
@@ -102,7 +118,8 @@ Pitfalls found on a real unit:
 
 - Units list their two bulk endpoints in different orders; pick them by direction.
 - A transfer cut off half-way (program closed while reading) leaves the logger stuck until a USB reset, so the
-  program resets the logger every time it connects.
+  program resets the logger every time it connects. WinUSB offers no reset; on Windows the program clears the
+  halt on both endpoints and reads the rest of the old answer, which does the same.
 - The vendor request `0x02` that the vdl120 fork sends after connecting puts some units into a state where every
   read returns `0xff`. It is not sent.
 - The logger stores a written record byte for byte; only offsets 0, 8 and 60 are then kept by the logger itself.
@@ -119,6 +136,8 @@ Pitfalls found on a real unit:
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
 - The window is German only.
+- On a computer without a graphics driver (a virtual machine, for example) Windows draws the window on the processor:
+  everything works, but zooming and moving the charts is sluggish.
 - Writing a configuration is proven on one unit. No vendor software exists any more to repair a logger, so the
   record `start` writes was cross-checked against other implementations: it is the same as
   [patrabu/dl120th](https://github.com/patrabu/dl120th) writes, and the same as the Android app
@@ -139,6 +158,9 @@ Pitfalls found on a real unit:
 ```sh
 cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
 ```
+
+The same with `--target x86_64-pc-windows-gnu` (needs MinGW) builds and checks for Windows; `cargo test --no-run` with
+that target leaves a test program to run on a Windows computer.
 
 The tests need no logger: the protocol, every command and the window run against an in-memory fake unit
 (`src/fake.rs`) that answers like a real one and can time out, stall, disappear, return `0xff`, reject a
