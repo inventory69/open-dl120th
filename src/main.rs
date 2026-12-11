@@ -19,12 +19,12 @@ use logger::{Config, Logger, Setup};
 const USAGE: &str = "\
 usage:
   dl120th                         open the window
-  dl120th info                    show the logger's settings
+  dl120th info                    show the logger's settings (ends a running measurement)
   dl120th read [FILE]             download all readings as CSV (to a new FILE or stdout)
   dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
                                   start a new measurement (ERASES the logger),
-                                  INTERVAL_SECS: 2, 5, 10, 30, 60, 300, 600, 1800,
-                                    3600, 7200, 10800, 21600, 43200 or 86400,
+                                  INTERVAL_SECS: 30, 60, 300, 600, 1800, 3600, 7200,
+                                    10800, 21600, 43200 or 86400,
                                   --button: start when the logger's button is pressed,
                                   --force: erase readings that are still on the logger";
 
@@ -176,7 +176,7 @@ fn start<P: Read + Write>(
         ..Setup::default()
     };
     // check what was typed before the logger is touched: opening resets it,
-    // and reading its settings may stop a running measurement
+    // and reading its settings stops a running measurement
     choice.validate().map_err(rejected)?;
 
     let mut logger = open()?;
@@ -193,7 +193,7 @@ fn start<P: Read + Write>(
     let new = old.with_setup(&setup, logger::now_civil(tz)).map_err(rejected)?;
     logger.write_config(&new)?;
     // Show what was written. Reading it back would stop the measurement that
-    // has just started (vdl120: reading the settings stops a measurement).
+    // has just started (seen on a unit).
     print!("{}", config_text(&new, tz));
     Ok(())
 }
@@ -281,8 +281,8 @@ mod tests {
 
     #[test]
     fn start_checks_its_arguments_before_it_touches_the_logger() {
-        let lines = ["Test 1 50", "Test 10s 50", "Seventeen_chars__ 10 50", "Test 10 0", "Test 10 16001", "Test -5 50"];
-        for line in lines.into_iter().chain(["Test 10 many"]) {
+        let lines = ["Test 1 50", "Test 10 50", "Test 30s 50", "Seventeen_chars__ 30 50", "Test 30 0", "Test 30 16001"];
+        for line in lines.into_iter().chain(["Test -5 50", "Test 30 many"]) {
             let err = run(&args(&format!("start {line} --force")), utc, never).unwrap().unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{line}");
         }
@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn start_does_not_erase_readings_without_force() {
         let mut fake = holding(&[(230, 450); 3]);
-        let err = run(&args("start Test 10 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
+        let err = run(&args("start Test 30 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
         assert!(err.to_string().contains("holds 3 readings"), "{err}");
         assert_eq!(fake.received, [[0x00, 0x10, 0x01]], "only the settings were read");
     }
@@ -300,16 +300,16 @@ mod tests {
     fn start_writes_the_measurement_and_does_not_read_it_back() {
         let mut fake = holding(&[(230, 450); 3]);
         let old = fake.config();
-        run(&args("start Test 10 50 --button --force"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
+        run(&args("start Test 30 50 --button --force"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap();
         let new = fake.config();
         // reading the settings would stop the measurement that just started
         assert_eq!(fake.received, [&[0x00, 0x10, 0x01][..], &[0x01, 0x40, 0x00], new.as_bytes()]);
-        assert_eq!((new.name(), new.interval_secs(), new.samples_configured()), ("Test".into(), 10, 50));
+        assert_eq!((new.name(), new.interval_secs(), new.samples_configured()), ("Test".into(), 30, 50));
         assert!(new.start_by_button() && new.start_civil().is_some());
         assert_eq!(new.samples_recorded(), 0);
-        // the rest is kept from the old measurement
+        // the rest is kept from the old measurement, but the LED blinks every 30 s
         assert_eq!((new.temp_limits(), new.humidity_limits()), (old.temp_limits(), old.humidity_limits()));
-        assert_eq!((new.led_alarm(), new.led_interval_secs()), (old.led_alarm(), old.led_interval_secs()));
+        assert_eq!((new.led_alarm(), new.led_interval_secs()), (old.led_alarm(), 30));
     }
 
     #[test]
@@ -327,7 +327,7 @@ mod tests {
     fn start_reports_a_rejected_write() {
         let mut fake = holding(&[]);
         fake.fault = Some(Fault::RejectWrite(0x01));
-        let err = run(&args("start Test 10 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
+        let err = run(&args("start Test 30 50"), utc, || Ok(Logger::new(&mut fake))).unwrap().unwrap_err();
         assert!(err.to_string().contains("rejected"), "{err}");
     }
 
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn every_command_reports_a_missing_logger() {
         let gone = || -> io::Result<Logger<FakeLogger>> { Err(io::Error::new(io::ErrorKind::NotFound, "no logger")) };
-        for line in ["info", "read", "start Test 10 50"] {
+        for line in ["info", "read", "start Test 30 50"] {
             assert_eq!(run(&args(line), utc, gone).unwrap().unwrap_err().kind(), io::ErrorKind::NotFound, "{line}");
         }
     }
@@ -395,7 +395,7 @@ mod tests {
     #[test]
     fn a_missing_time_zone_stops_every_command() {
         let no_tz = || Err(io::Error::other("no time zone"));
-        for line in ["info", "read", "start Test 10 50"] {
+        for line in ["info", "read", "start Test 30 50"] {
             assert!(run(&args(line), no_tz, never).unwrap().is_err(), "{line}");
         }
     }

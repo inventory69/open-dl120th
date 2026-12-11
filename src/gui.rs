@@ -3,7 +3,7 @@
 //! who do not use the command line.
 //!
 //! The logger is only talked to when a button asks for it: reading it ends a
-//! running measurement (vendor manual), and plugged in it drains its battery.
+//! running measurement (seen on a unit), and plugged in it drains its battery.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -219,10 +219,8 @@ fn work<P: Read + Write>(
     let Some(choice) = setup else {
         return Ok(config);
     };
-    // LED interval and bits nobody knows stay as they are
-    let setup = Setup { led_interval_secs: Setup::from_config(&config).led_interval_secs, ..choice };
     let new = config
-        .with_setup(&setup, logger::now_civil(tz))
+        .with_setup(&choice, logger::now_civil(tz))
         .map_err(|e| Failure::Logger(io::Error::new(io::ErrorKind::InvalidInput, e)))?;
     logger.write_config(&new).map_err(Failure::Logger)?;
     Ok(new)
@@ -309,7 +307,6 @@ impl Form {
             temp_limits: (self.temp.0 as f32, self.temp.1 as f32),
             humidity_limits: (self.humidity.0 as f32, self.humidity.1 as f32),
             led_alarm: self.alarm,
-            ..Setup::default()
         };
         setup.validate().map_err(|_| "Diese Einstellungen nimmt der Logger nicht an.")?;
         Ok(setup)
@@ -521,8 +518,8 @@ impl<P: Read + Write + 'static> App<P> {
             count(n.into()),
             count(c.samples_configured().into())
         );
-        // a logger with a flat battery answers on USB but records nothing after
-        // the first reading (seen on a unit)
+        // a logger started on USB takes its first reading at once; with a flat
+        // battery it records nothing more once unplugged (vendor manual: no LED)
         let running = c.start(&self.tz).map(|t| (Timestamp::now() - t).as_secs());
         let stuck = !c.start_by_button()
             && n == 1
@@ -989,6 +986,9 @@ mod tests {
         let setup = Setup { name: "Old".into(), start_by_button: button, ..Setup::default() };
         let mut raw = *Config::from_bytes([0; 64]).with_setup(&setup, start).unwrap().as_bytes();
         raw[8..12].copy_from_slice(&(samples.len() as u32).to_le_bytes());
+        // once running, the logger replaces the 0xce marks: 0 = button pressed at once
+        raw[0] = 0;
+        raw[60] = 0;
         FakeLogger::new(&Config::from_bytes(raw), samples)
     }
     fn holding(samples: &[(i16, i16)]) -> FakeLogger {

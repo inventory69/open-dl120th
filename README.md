@@ -48,8 +48,8 @@ command line.
 - **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
   and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
   of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file.
-- The window reads the logger only when a button is pressed, never just because it is plugged in, and says to
-  unplug it afterwards, because the logger runs its battery down on USB.
+- The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
+  ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
 
 To have it in the application menu on Linux, with its icon:
 
@@ -61,7 +61,7 @@ install -Dm644 packaging/dl120th.svg ~/.local/share/icons/hicolor/scalable/apps/
 ## Command line
 
 ```sh
-dl120th info                  # settings of the plugged-in logger, with the raw 64-byte record
+dl120th info                  # settings of the plugged-in logger, with the raw 64-byte record; ends a measurement
 dl120th read readings.csv     # all readings as CSV (time with UTC offset, temperature, humidity)
 dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
                               # start a new measurement; ERASES the readings on the logger
@@ -69,9 +69,10 @@ dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
 
 - `read` never overwrites a file; it refuses a name that already exists.
 - `start` checks its arguments before it touches the logger. The interval is one of the values the vendor software
-  offered: 2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10800, 21600, 43200 or 86400 seconds. Alarm limits and the
-  LED setting are kept from the logger (or set to defaults if the logger holds none, or limits that are not whole
-  numbers). If the logger still holds readings, `start` refuses until you save them with `read` and add `--force`.
+  offered from 30 s up: 30, 60, 300, 600, 1800, 3600, 7200, 10800, 21600, 43200 or 86400 seconds. Alarm limits are
+  kept from the logger (or set to defaults if the logger holds none, or limits that are not whole numbers); the LED
+  blinks every 30 s. If the logger still holds readings, `start` refuses until you save them with `read` and add
+  `--force`. It prints the configuration it wrote instead of reading it back, which would end the measurement.
 - Only one program can use the logger at a time; a second one reports that it is in use.
 - The CSV files of `read` and of the window are the same format, so the window lists files saved with `read` too.
 
@@ -93,14 +94,14 @@ All values are little endian. Commands are three bytes `[op, block, packets]`:
 | `01 40 00` + 64 bytes | write the configuration | 1 byte, `0xff` = accepted |
 
 Samples are 4 bytes each, from address 0: temperature and relative humidity as `i16` in tenths. The time of each
-sample is the stored start time plus `n * interval`; the start time is the local wall-clock time of the computer
-that configured the logger.
+sample is the start time plus `n * interval`. The stored start time is the local wall-clock time of the computer
+that configured the logger; started by button, the measurement begins the seconds at offset 0 later.
 
 Configuration record (64 bytes):
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | u32 | `0xce` when writing; the logger sets it to 0 once a measurement started immediately runs, see below |
+| 0 | u32 | `0xce` when writing; once the measurement runs, the logger sets the seconds from configuration to button press (0 when started immediately) |
 | 4 | u32 | samples to record (max 16000) |
 | 8 | u32 | samples recorded |
 | 12 | u32 | interval in seconds |
@@ -124,14 +125,24 @@ Pitfalls found on a real unit:
   read returns `0xff`. It is not sent.
 - The logger stores a written record byte for byte; only offsets 0, 8 and 60 are then kept by the logger itself.
   Memory is not erased: readings past the count are left over from earlier measurements.
-- A measurement started immediately records its first reading at once, even on USB, but no further readings while
-  the logger stays plugged in (seen on a unit with a flat battery).
+- A measurement takes its first reading when it starts (at once, even on USB, or when the button is pressed), then
+  one per interval, also while the logger is plugged in. With an interval under 30 s (2 and 10 s tried, the LED
+  blinking every 30 or 10 s) it takes no reading after the first one, although the LED goes on blinking.
+- Reading the configuration ends a running measurement, even right after the start; being plugged in does not.
+- Started by button, the logger keeps the configuration time at offsets 16 and 28..32 and stores the seconds until
+  the press at offsets 0 and 60, as the Android app USB Dataloggerreader reads them. The stored seconds were
+  multiples of 15 (45, 90 and 14175 s seen), a few seconds more than the time to the press noted by hand, so the
+  time stamps of such a measurement may be up to 15 s late.
 - The logger measures from its battery. With a flat battery it still answers over USB and accepts a configuration,
-  but records nothing once unplugged, and a measurement still waiting for its button is lost when it is unplugged.
+  but does not measure once unplugged (vendor manual: no LED at the start, or the red LED every 60 s), and a
+  measurement still waiting for its button is lost when it is unplugged.
 
 ## Limits
 
 - The window always records the full 16,000 readings in °C. Other counts and °F are for `dl120th start`.
+- The intervals of 2, 5 and 10 s that the vendor software offered are left out, and the LED always blinks every 30 s:
+  on a unit, 2 and 10 s took no reading after the first one, while 30 s, 60 s and 1800 s with the LED every 30 s
+  measured. 5 s, and the LED every 10 or 20 s with longer intervals, were not tried.
 - If the old readings cannot be read or saved, the window starts no new measurement. `dl120th start --force` can
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
@@ -143,15 +154,10 @@ Pitfalls found on a real unit:
   [patrabu/dl120th](https://github.com/patrabu/dl120th) writes, and the same as the Android app
   [USB Dataloggerreader](https://codeberg.org/kollo/USBDataloggerreader-Android) writes except the unknown LED bits
   `0x60`, which `start` keeps from the logger.
-- Reading the settings may stop a running measurement (reported by vdl120, not yet confirmed here). `start`
-  therefore prints the configuration it wrote instead of reading it back.
 - Only units with USB ID `10c4:0003` have been tested. `10c4:ea61` is recognised but untested.
 - The logger stores the start time as local wall-clock time without a UTC offset. A measurement started in the hour
   that repeats when the clocks go back is read as the earlier of the two hours, so its time stamps are one hour early.
   The record holds nothing that tells the two apart.
-- A measurement started by button may begin later than its stored start time: the Android app USB Dataloggerreader
-  reads offset 0 as the seconds between configuration and button press and adds them. Not yet confirmed on a unit,
-  so the time stamps of such a measurement may be early.
 
 ## Development
 

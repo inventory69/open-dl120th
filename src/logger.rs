@@ -24,9 +24,13 @@ pub const VENDOR_ID: u16 = 0x10c4;
 pub const PRODUCT_IDS: [u16; 2] = [0x0003, 0xea61];
 
 pub const MAX_SAMPLES: u32 = 16_000;
-/// The intervals the vendor software offered, in seconds. Others were never
-/// written to a unit, so they are not allowed.
-pub const INTERVALS: [u32; 14] = [2, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
+/// The intervals the vendor software offered, in seconds, from 30 s up: with 2
+/// or 10 s a unit took the first reading and no further one, also with the LED
+/// blinking every 10 s. Others were never written to a unit, so they are not allowed.
+pub const INTERVALS: [u32; 11] = [30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
+/// The LED blink interval every measurement is written with: the one proven on a
+/// unit with 30 s, 60 s and 1800 s. The logger also takes 10 and 20 s.
+const LED_SECS: u8 = 30;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a logger may take to go on with an answer that was cut off.
 #[cfg(windows)]
@@ -105,8 +109,15 @@ impl Config {
     }
 
     /// Start of the measurement as an instant, reading the stored wall clock in `tz`.
+    /// Started by button, the logger keeps the configuration time and stores the
+    /// seconds until the button was pressed at offsets 0 and 60 (seen on a unit,
+    /// as the Android app USB Dataloggerreader reads them); waiting for the
+    /// button, both still hold 0xce and nothing is recorded.
     pub fn start(&self, tz: &TimeZone) -> Option<Timestamp> {
-        Some(self.start_civil()?.to_zoned_datetime(tz.clone()).ok()?.timestamp())
+        let configured = self.start_civil()?.to_zoned_datetime(tz.clone()).ok()?.timestamp();
+        let pressed = self.start_by_button() && self.samples_recorded() > 0 && self.u32_at(0) == self.u32_at(60);
+        let delay = if pressed { self.u32_at(0) } else { 0 };
+        configured.checked_add(SignedDuration::from_secs(delay.into())).ok()
     }
 
     /// A new configuration for `setup`, starting at wall-clock time `now`.
@@ -133,7 +144,7 @@ impl Config {
         c.set_f32(56, setup.humidity_limits.1);
         c.raw[33] = (c.raw[33] & !1) | setup.fahrenheit as u8;
         // bits 0x60 have an unknown meaning: keep them
-        c.raw[34] = (c.raw[34] & 0x60) | (setup.led_alarm as u8) << 7 | setup.led_interval_secs;
+        c.raw[34] = (c.raw[34] & 0x60) | (setup.led_alarm as u8) << 7 | LED_SECS;
         c.raw[35..51].fill(0);
         c.raw[35..35 + setup.name.len()].copy_from_slice(setup.name.as_bytes());
         c.raw[51] = if setup.start_by_button { 1 } else { 2 };
@@ -152,7 +163,6 @@ pub struct Setup {
     pub temp_limits: (f32, f32),
     pub humidity_limits: (f32, f32),
     pub led_alarm: bool,
-    pub led_interval_secs: u8,
 }
 
 impl Default for Setup {
@@ -167,7 +177,6 @@ impl Default for Setup {
             temp_limits: (0.0, 40.0),
             humidity_limits: (35.0, 75.0),
             led_alarm: false,
-            led_interval_secs: 30,
         }
     }
 }
@@ -186,7 +195,6 @@ impl Setup {
             temp_limits: c.temp_limits(),
             humidity_limits: c.humidity_limits(),
             led_alarm: c.led_alarm(),
-            led_interval_secs: c.led_interval_secs(),
         };
         let d = Self::default();
         if !s.name_ok() {
@@ -203,9 +211,6 @@ impl Setup {
         }
         if !s.humidity_ok() {
             s.humidity_limits = d.humidity_limits;
-        }
-        if !s.led_ok() {
-            s.led_interval_secs = d.led_interval_secs;
         }
         s
     }
@@ -235,9 +240,6 @@ impl Setup {
     fn humidity_ok(&self) -> bool {
         self.humidity_limits.0 >= 0.0 && Self::limits_ok(self.humidity_limits, 100.0)
     }
-    fn led_ok(&self) -> bool {
-        [10, 20, 30].contains(&self.led_interval_secs)
-    }
 
     pub fn validate(&self) -> Result<(), String> {
         if !self.name_ok() {
@@ -258,9 +260,6 @@ impl Setup {
         }
         if !self.humidity_ok() {
             return Err("humidity limits must be whole numbers from 0 to 100, low <= high".into());
-        }
-        if !self.led_ok() {
-            return Err("LED interval must be 10, 20 or 30 seconds".into());
         }
         Ok(())
     }
@@ -538,13 +537,34 @@ mod tests {
     }
 
     #[test]
+    fn a_button_start_begins_when_the_button_was_pressed() {
+        let start = |button: bool, delay: u32, recorded: u32| {
+            let mut raw = *sample_config().as_bytes();
+            raw[51] = if button { 1 } else { 2 };
+            raw[0..4].copy_from_slice(&delay.to_le_bytes());
+            raw[60..64].copy_from_slice(&delay.to_le_bytes());
+            raw[8..12].copy_from_slice(&recorded.to_le_bytes());
+            Config::from_bytes(raw).start(&TimeZone::UTC).unwrap()
+        };
+        let configured = start(false, 0, 3);
+        let stored = date(2024, 3, 5).at(9, 15, 30, 0).to_zoned_datetime(TimeZone::UTC).unwrap().timestamp();
+        assert_eq!(configured, stored);
+        let late = |button, delay, recorded| (start(button, delay, recorded) - configured).as_secs();
+        // pressed 90 s after configuration, also when that is 0xce = 206 s
+        assert_eq!(late(true, 90, 1), 90);
+        assert_eq!(late(true, 0xce, 1), 0xce);
+        // still waiting for the button, or started immediately
+        assert_eq!(late(true, 0xce, 0), 0);
+        assert_eq!(late(false, 90, 1), 0);
+    }
+
+    #[test]
     fn setup_round_trips_and_keeps_unknown_bits() {
         let old = sample_config();
         let mut s = Setup::from_config(&old);
         s.name = "Living room".into();
         s.interval_secs = 60;
         s.led_alarm = true;
-        s.led_interval_secs = 10;
         s.start_by_button = false;
         let now = date(2026, 12, 9).at(10, 5, 0, 0);
         let new = old.with_setup(&s, now).unwrap();
@@ -552,7 +572,7 @@ mod tests {
         assert_eq!((new.interval_secs(), new.samples_recorded()), (60, 0));
         assert_eq!(new.start_civil(), Some(now));
         assert!(new.led_alarm() && !new.start_by_button());
-        assert_eq!(new.led_interval_secs(), 10);
+        assert_eq!(new.led_interval_secs(), 30, "LED every 20 s on the old record");
         assert_eq!(new.as_bytes()[34] & 0x60, 0x60, "unknown LED bits kept");
         assert_eq!(new.as_bytes()[0], 0xce);
         assert_eq!(new.as_bytes()[60], 0xce);
@@ -573,7 +593,9 @@ mod tests {
         s.samples = 100;
         s.interval_secs = 1; // never offered by the vendor software
         assert!(s.validate().is_err());
-        s.interval_secs = 60;
+        s.interval_secs = 10; // offered, but a unit records only the first reading
+        assert!(s.validate().is_err());
+        s.interval_secs = 30;
         s.temp_limits = (f32::NAN, 30.0);
         assert!(s.validate().is_err());
         s.temp_limits = (0.0, 22.5);
@@ -581,18 +603,19 @@ mod tests {
         s.temp_limits = (-41.0, 30.0);
         assert!(s.validate().is_err());
         s.temp_limits = (0.0, 30.0);
-        s.led_interval_secs = 15;
-        assert!(s.validate().unwrap_err().contains("LED"));
-        s.led_interval_secs = 10;
         assert_eq!(s.validate(), Ok(()));
     }
 
     #[test]
     fn garbled_config_falls_back_to_defaults() {
-        // blank record: zero interval, samples and LED interval
+        // blank record: zero interval and samples
         let s = Setup { name: "Test".into(), ..Setup::from_config(&Config::from_bytes([0; 64])) };
         assert_eq!(s.validate(), Ok(()));
-        assert_eq!((s.samples, s.interval_secs, s.led_interval_secs), (MAX_SAMPLES, 60, 30));
+        assert_eq!((s.samples, s.interval_secs), (MAX_SAMPLES, 60));
+        // an interval no longer offered
+        let mut raw = *sample_config().as_bytes();
+        raw[12..16].copy_from_slice(&10u32.to_le_bytes());
+        assert_eq!(Setup::from_config(&Config::from_bytes(raw)).interval_secs, 60);
         // erased flash: NaN limits, Fahrenheit bit set
         let s = Setup { name: "Test".into(), ..Setup::from_config(&Config::from_bytes([0xff; 64])) };
         assert_eq!(s.validate(), Ok(()));
