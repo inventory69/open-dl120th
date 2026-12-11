@@ -328,6 +328,9 @@ pub struct App<P> {
     /// Why the window cannot work at all.
     fatal: Option<String>,
     plugged: bool,
+    /// A measurement was started on the logger plugged in: any further click
+    /// would read it and so end it.
+    started: bool,
     job: Option<Job>,
     /// About the logger, below its buttons.
     logger_notice: Option<Notice>,
@@ -363,6 +366,7 @@ impl<P: Read + Write + 'static> App<P> {
             dir,
             fatal,
             plugged: false,
+            started: false,
             job: None,
             logger_notice: None,
             page_notice: None,
@@ -413,9 +417,15 @@ impl<P: Read + Write + 'static> App<P> {
     fn poll(&mut self, ctx: &egui::Context) {
         let plugged = (self.device.plugged_in)();
         if plugged != self.plugged {
-            // what was said about the logger no longer applies
             self.plugged = plugged;
-            self.logger_notice = None;
+            self.started = false;
+            // unplugged, the reminders are done, but what went wrong (often the
+            // unplugging itself, noticed here only later) stays to be read;
+            // plugged in, a new logger starts afresh
+            let keep = |n: &Notice| !plugged && matches!(n.tone, Tone::Warning | Tone::Error);
+            if !self.logger_notice.as_ref().is_some_and(keep) {
+                self.logger_notice = None;
+            }
         }
 
         let mut done = None;
@@ -488,6 +498,7 @@ impl<P: Read + Write + 'static> App<P> {
                     )
                 };
                 self.last_config = Some(config);
+                self.started = true;
                 Notice::new(Tone::Positive, text + saved)
             }
             (task, Err(Failure::Save(e))) => Notice::new(
@@ -505,8 +516,9 @@ impl<P: Read + Write + 'static> App<P> {
         };
     }
 
-    /// How full the logger was, and that it should be unplugged now. Name,
-    /// interval and start are shown with the readings.
+    /// How full the logger was, that reading it ended the measurement, and
+    /// that it should be unplugged now. Name, interval and start are shown
+    /// with the readings.
     fn fetched(&self, c: &Config) -> Option<Notice> {
         let unplug = "Bitte den Logger jetzt abziehen, damit sich seine Batterie nicht entlädt.";
         let n = c.samples_recorded().min(MAX_SAMPLES);
@@ -518,16 +530,28 @@ impl<P: Read + Write + 'static> App<P> {
             count(n.into()),
             count(c.samples_configured().into())
         );
-        // a logger started on USB takes its first reading at once; with a flat
-        // battery it records nothing more once unplugged (vendor manual: no LED)
+        let ended = "Die Messung ist damit beendet. Für weitere Messwerte bitte eine neue Messung starten.";
+        let only_first = n == 1 && c.samples_configured() > 1;
+        // a measurement takes its first reading when it starts; under 30 s a
+        // unit took no further one (older versions of this program offered 2 to 10 s)
+        if only_first && c.interval_secs() < 30 {
+            let why = format!(
+                "Mit einem Messtakt unter 30 Sekunden (hier {}) misst der Logger nur den ersten Wert. Bitte \
+                 eine neue Messung mit mindestens 30 Sekunden starten.",
+                every(c.interval_secs())
+            );
+            return Notice::new(Tone::Warning, format!("{got}\n{why}\n{unplug}"));
+        }
+        // otherwise it was read before (which ends a measurement) or, with a
+        // flat battery, it records nothing once unplugged (vendor manual: no LED)
         let running = c.start(&self.tz).map(|t| (Timestamp::now() - t).as_secs());
-        let stuck = !c.start_by_button()
-            && n == 1
-            && c.samples_configured() > 1
-            && running.is_some_and(|secs| secs > (3 * c.interval_secs() as i64).max(120));
-        if stuck {
-            let battery = "Seit dem Start kam kein Messwert dazu: Vermutlich ist die Batterie leer.";
-            return Notice::new(Tone::Warning, format!("{got}\n{battery}\n{unplug}"));
+        if only_first && running.is_some_and(|secs| secs > (3 * c.interval_secs() as i64).max(120)) {
+            let why = "Seit dem Start kam kein Messwert dazu: Entweder wurde die Messung schon früher ausgelesen, \
+                       oder die Batterie ist leer.";
+            return Notice::new(Tone::Warning, format!("{got}\n{why}\n{ended}\n{unplug}"));
+        }
+        if n < c.samples_configured() {
+            return Notice::new(Tone::Info, format!("{got}\n{ended}\n{unplug}"));
         }
         Notice::new(Tone::Info, format!("{got}\n{unplug}"))
     }
@@ -565,18 +589,20 @@ impl<P: Read + Write + 'static> App<P> {
             });
             ui.label(text);
         } else {
+            // without a time zone the times written and saved would be wrong
+            let ready = self.plugged && !self.started && self.fatal.is_none();
             let fetch = Button::new(RichText::new("Messwerte holen").color(Color32::WHITE)).fill(ACCENT).min_size(full);
-            if ui.add_enabled(self.plugged, fetch).clicked() {
+            if ui.add_enabled(ready, fetch).clicked() {
                 self.start_job(ui.ctx(), Task::Fetch, None);
             }
-            if ui.add_enabled(self.plugged, Button::new("Neue Messung starten …").min_size(full)).clicked() {
+            if ui.add_enabled(ready, Button::new("Neue Messung starten …").min_size(full)).clicked() {
                 self.form = Some(Form::new(self.last_config.as_ref()));
             }
             ui.label(
-                RichText::new(if self.plugged {
-                    "Das Auslesen beendet die laufende Messung."
-                } else {
-                    "Zum Auslesen oder Starten den Logger in einen USB-Anschluss stecken."
+                RichText::new(match (self.plugged, self.started) {
+                    (true, true) => "Bis zum Abziehen gesperrt, damit die neue Messung nicht aus Versehen endet.",
+                    (true, false) => "Das Auslesen beendet die laufende Messung.",
+                    (false, _) => "Zum Auslesen oder Starten den Logger in einen USB-Anschluss stecken.",
                 })
                 .size(SMALL)
                 .color(WEAK),
@@ -981,21 +1007,30 @@ mod tests {
         }
     }
 
-    /// A unit with a measurement "Old" (every 60 s from `start`) holding `samples`.
-    fn holding_from(start: DateTime, button: bool, samples: &[(i16, i16)]) -> FakeLogger {
-        let setup = Setup { name: "Old".into(), start_by_button: button, ..Setup::default() };
-        let mut raw = *Config::from_bytes([0; 64]).with_setup(&setup, start).unwrap().as_bytes();
+    /// A unit holding `samples` of the measurement `setup` started at `start`,
+    /// also with an interval this program no longer writes.
+    fn unit(setup: Setup, start: DateTime, samples: &[(i16, i16)]) -> FakeLogger {
+        let valid = Setup { interval_secs: 60, ..setup.clone() };
+        let mut raw = *Config::from_bytes([0; 64]).with_setup(&valid, start).unwrap().as_bytes();
+        raw[12..16].copy_from_slice(&setup.interval_secs.to_le_bytes());
         raw[8..12].copy_from_slice(&(samples.len() as u32).to_le_bytes());
         // once running, the logger replaces the 0xce marks: 0 = button pressed at once
         raw[0] = 0;
         raw[60] = 0;
         FakeLogger::new(&Config::from_bytes(raw), samples)
     }
+    /// "Old", every 60 s, started by button.
+    fn old() -> Setup {
+        Setup { name: "Old".into(), start_by_button: true, ..Setup::default() }
+    }
     fn holding(samples: &[(i16, i16)]) -> FakeLogger {
-        holding_from(date(2024, 3, 5).at(9, 15, 30, 0), true, samples)
+        unit(old(), date(2024, 3, 5).at(9, 15, 30, 0), samples)
     }
 
     fn rig_with(fake: FakeLogger, name: &str, open: Option<io::ErrorKind>) -> Rig {
+        build(fake, name, open, Ok(TimeZone::UTC))
+    }
+    fn build(fake: FakeLogger, name: &str, open: Option<io::ErrorKind>, tz: Result<TimeZone, String>) -> Rig {
         let fake = SharedFake::new(fake);
         let plugged = Rc::new(Cell::new(true));
         let dir = Scratch::new(name);
@@ -1010,7 +1045,7 @@ mod tests {
                 None => Ok(Logger::new(shared.clone())),
             }),
         };
-        let app = App::new(device, Ok(TimeZone::UTC), dir.0.join("Datenlogger"));
+        let app = App::new(device, tz, dir.0.join("Datenlogger"));
         let mut harness = Harness::builder()
             .with_size([1400.0, 900.0])
             .build_ui_state(|ui, app: &mut App<SharedFake>| app.show(ui), app);
@@ -1020,6 +1055,10 @@ mod tests {
     fn rig(fake: FakeLogger, name: &str) -> Rig {
         rig_with(fake, name, None)
     }
+    fn disabled(rig: &Rig, label: &str) -> bool {
+        rig.harness.get_by_label(label).accesskit_node().is_disabled()
+    }
+    const BUTTONS: [&str; 2] = ["Messwerte holen", "Neue Messung starten …"];
 
     #[test]
     fn without_a_logger_nothing_can_be_started() {
@@ -1027,11 +1066,18 @@ mod tests {
         rig.plugged.set(false);
         rig.harness.step();
         rig.harness.run_ok();
-        assert!(rig.harness.get_by_label("Messwerte holen").accesskit_node().is_disabled());
-        assert!(rig.harness.get_by_label("Neue Messung starten …").accesskit_node().is_disabled());
+        assert!(BUTTONS.iter().all(|b| disabled(&rig, b)));
         rig.harness.get_by_label("Kein Logger angesteckt");
         rig.harness.get_by_label("Noch keine Messungen gespeichert");
         assert!(rig.fake.get().received.is_empty(), "the logger is not touched");
+    }
+
+    #[test]
+    fn without_a_time_zone_nothing_can_be_started() {
+        let rig = build(holding(&[(230, 450)]), "no-zone", None, Err("no zone".into()));
+        rig.harness.get_by_label_contains("Zeitzone dieses Computers ist nicht eingestellt");
+        rig.harness.get_by_label("Logger angesteckt");
+        assert!(BUTTONS.iter().all(|b| disabled(&rig, b)), "times would be written in UTC");
     }
 
     #[test]
@@ -1069,6 +1115,7 @@ mod tests {
         assert_eq!(rig.fake.get().received, [[0x00, 0x10, 0x01], [0x00, 0x00, 0x40]]);
         let notice = rig.notice();
         assert!(notice.contains("2 von 16.000 Messwerten geholt") && notice.contains("abziehen"), "{notice}");
+        assert!(notice.contains("Die Messung ist damit beendet."), "{notice}");
         // shown at once: selected in the list and as the page title
         assert_eq!(rig.harness.get_all_by_label("Old").count(), 2);
         rig.harness.get_by_label_contains("Di 5.3.2024, 9:15 bis Di 5.3.2024, 9:16");
@@ -1112,12 +1159,38 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_battery_is_pointed_out() {
-        // started immediately a year ago, and still only the first reading
-        let mut rig = rig(holding_from(date(2025, 1, 1).at(12, 0, 0, 0), false, &[(230, 450)]), "battery");
+    fn a_full_logger_is_not_called_ended() {
+        let samples = [(230, 450), (231, 451)];
+        let mut rig = rig(unit(Setup { samples: 2, ..old() }, date(2024, 3, 5).at(9, 15, 30, 0), &samples), "full");
         rig.click("Messwerte holen");
         rig.finish();
-        assert!(rig.notice().contains("Batterie leer"), "{}", rig.notice());
+        let notice = rig.notice();
+        assert!(notice.contains("2 von 2 Messwerten") && !notice.contains("beendet"), "{notice}");
+    }
+
+    #[test]
+    fn a_single_reading_names_both_causes() {
+        // started immediately a year ago, and still only the first reading
+        let setup = Setup { start_by_button: false, ..old() };
+        let mut rig = rig(unit(setup, date(2025, 1, 1).at(12, 0, 0, 0), &[(230, 450)]), "battery");
+        rig.click("Messwerte holen");
+        rig.finish();
+        let notice = rig.notice();
+        assert_eq!(rig.harness.state().logger_notice.as_ref().map(|n| n.tone), Some(Tone::Warning));
+        assert!(notice.contains("schon früher ausgelesen") && notice.contains("Batterie ist leer"), "{notice}");
+        assert!(notice.contains("beendet"), "{notice}");
+    }
+
+    #[test]
+    fn a_single_reading_under_30_s_blames_the_interval() {
+        // as older versions of this program started it, and read at once
+        let setup = Setup { interval_secs: 10, ..old() };
+        let mut rig = rig(unit(setup, date(2025, 6, 1).at(8, 0, 0, 0), &[(230, 450)]), "short");
+        rig.click("Messwerte holen");
+        rig.finish();
+        let notice = rig.notice();
+        assert!(notice.contains("unter 30 Sekunden (hier alle 10 Sekunden)"), "{notice}");
+        assert!(!notice.contains("Batterie ist leer"), "{notice}");
     }
 
     #[test]
@@ -1140,6 +1213,35 @@ mod tests {
         rig.finish();
         assert!(rig.notice().contains("antwortet nicht richtig"), "{}", rig.notice());
         assert!(rig.files().is_empty());
+        // unplugged half-way, which the window notices only later: the error stays
+        rig.plugged.set(false);
+        rig.harness.run_steps(5);
+        assert!(rig.notice().contains("antwortet nicht richtig"), "{}", rig.notice());
+        // plugged in again: a fresh start
+        rig.plugged.set(true);
+        rig.harness.run_steps(5);
+        assert_eq!(rig.notice(), "");
+    }
+
+    #[test]
+    fn the_window_stays_open_while_the_logger_is_busy() {
+        let mut rig = rig(holding(&[(230, 450); 2000]), "close");
+        let close = |rig: &mut Rig| {
+            let root = rig.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+            root.events.push(egui::ViewportEvent::Close);
+            rig.harness.step();
+            rig.harness.output().viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        };
+        let unit = rig.fake.0.clone();
+        let held = unit.lock().unwrap();
+        rig.click("Messwerte holen");
+        assert!(close(&mut rig), "closing would cut the logger off");
+        assert!(rig.notice().contains("Bitte warten"), "{}", rig.notice());
+        drop(held);
+        rig.finish();
+        assert!(!close(&mut rig), "closes once the logger is done");
     }
 
     #[test]
@@ -1168,6 +1270,25 @@ mod tests {
             notice.contains("„Kueche“ läuft") && notice.contains("abziehen") && notice.contains("gesichert"),
             "{notice}"
         );
+    }
+
+    #[test]
+    fn a_started_measurement_is_not_read_until_unplugged() {
+        let mut rig = rig(holding(&[]), "started");
+        rig.click("Neue Messung starten …");
+        rig.type_name("Neu");
+        rig.click("Messung starten");
+        rig.finish();
+        // a click now would read the logger and so end the new measurement
+        assert!(BUTTONS.iter().all(|b| disabled(&rig, b)));
+        rig.harness.get_by_label_contains("Bis zum Abziehen gesperrt");
+        let sent = rig.fake.get().received.len();
+        rig.plugged.set(false);
+        rig.harness.run_steps(5);
+        rig.plugged.set(true);
+        rig.harness.run_steps(5);
+        assert!(BUTTONS.iter().all(|b| !disabled(&rig, b)), "free again once plugged in again");
+        assert_eq!(rig.fake.get().received.len(), sent, "and still not read");
     }
 
     #[test]

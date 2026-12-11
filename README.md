@@ -50,14 +50,19 @@ command line.
 
 - **Messwerte holen** reads all readings and saves them as CSV in the folder `Datenlogger` inside the documents
   folder, named after the measurement and its start time. Reading the same readings again saves no second copy; a file
-  is never overwritten.
+  is never overwritten. Afterwards the window says that the measurement has ended (unless the memory was full). If
+  the logger holds only its first reading, it names the cause: an interval under 30 s (which older versions
+  offered), or else a measurement read before or a flat battery.
 - **Neue Messung starten** asks for a name, the interval (with how long the memory lasts), immediate or button start
-  and the alarm limits. It reads and saves the readings on the logger first and starts nothing if that fails.
+  and the alarm limits. It reads and saves the readings on the logger first, with the file on the disk before the
+  logger is erased, and starts nothing if that fails. Once started, both buttons stay locked until the logger is
+  unplugged, so that no click reads the new measurement and so ends it.
 - **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
   and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
   of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file.
 - The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
   ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
+- Without a time zone set on the computer the window reads and starts nothing, since every time would be wrong.
 
 To have it in the application menu on Linux, with its icon:
 

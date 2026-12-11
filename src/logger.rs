@@ -24,9 +24,9 @@ pub const VENDOR_ID: u16 = 0x10c4;
 pub const PRODUCT_IDS: [u16; 2] = [0x0003, 0xea61];
 
 pub const MAX_SAMPLES: u32 = 16_000;
-/// The intervals the vendor software offered, in seconds, from 30 s up: with 2
-/// or 10 s a unit took the first reading and no further one, also with the LED
-/// blinking every 10 s. Others were never written to a unit, so they are not allowed.
+/// The intervals the vendor software offered, in seconds, from 30 s up. Its
+/// 2, 5 and 10 s are left out: with 2 or 10 s a unit took the first reading
+/// and no further one, also with the LED blinking every 10 s.
 pub const INTERVALS: [u32; 11] = [30, 60, 300, 600, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400];
 /// The LED blink interval every measurement is written with: the one proven on a
 /// unit with 30 s, 60 s and 1800 s. The logger also takes 10 and 20 s.
@@ -448,7 +448,8 @@ impl<P: Read + Write> Logger<P> {
         self.port.read_exact(&mut out[..packets as usize * 64])
     }
 
-    /// Note: according to vdl120, reading the configuration stops a running measurement.
+    /// Ends a running measurement, even right after it was started (seen on a
+    /// unit); being plugged in does not.
     pub fn read_config(&mut self) -> io::Result<Config> {
         let mut raw = [0u8; 64];
         self.read_memory(CONFIG_BLOCK, 1, &mut raw)?;

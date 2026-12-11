@@ -44,7 +44,7 @@ pub fn local(t: Timestamp, tz: &TimeZone) -> ZonedDateTime {
     t.to_zoned_datetime(tz.clone())
 }
 /// "21,3"
-pub fn decimal(v: f64, digits: usize) -> String {
+fn decimal(v: f64, digits: usize) -> String {
     format!("{v:.digits$}").replace('.', ",")
 }
 /// "16.000"
@@ -425,7 +425,7 @@ impl Chart {
 }
 
 /// A white card with a thin border, like the cards of KDE's System Monitor.
-pub fn card() -> egui::Frame {
+fn card() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::WHITE)
         .stroke((1.0, CARD_STROKE))

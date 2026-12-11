@@ -123,8 +123,9 @@ pub fn list(dir: &Path) -> Vec<Measurement> {
 pub fn save_csv(dir: &Path, name: &str, start: Timestamp, tz: &TimeZone, csv: &str) -> io::Result<PathBuf> {
     // the logger allows any printable ASCII; a slash would make a folder, a
     // leading dot a hidden file, and Windows forbids the rest (a colon would
-    // even hide the readings in a stream of another file there)
-    let name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
+    // even hide the readings in a stream of another file there), as well as
+    // the control characters a garbled record can hold
+    let name = name.replace(|c: char| c.is_control() || "/\\:*?\"<>|".contains(c), "-");
     let name = match name.trim_start_matches('.').trim() {
         "" => "Messung",
         name => name,
@@ -136,7 +137,8 @@ pub fn save_csv(dir: &Path, name: &str, start: Timestamp, tz: &TimeZone, csv: &s
 /// Write `contents` to "STEM.EXT" in `dir`. A file that already holds the same
 /// bytes is kept and returned (saving the same readings twice makes no copy);
 /// any other file is never overwritten: the next free "STEM (2).EXT", "STEM
-/// (3).EXT" ... is used.
+/// (3).EXT" ... is used. The file is on the disk when this returns: starting a
+/// measurement erases the readings on the logger right after.
 pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Result<PathBuf> {
     let named = |e: io::Error, path: &Path| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
     fs::create_dir_all(dir).map_err(|e| named(e, dir))?;
@@ -145,7 +147,7 @@ pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Resul
         let path = dir.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") });
         match File::create_new(&path) {
             Ok(mut f) => {
-                return f.write_all(contents).map(|()| path.clone()).map_err(|e| {
+                return f.write_all(contents).and_then(|()| f.sync_all()).map(|()| path.clone()).map_err(|e| {
                     // the file is ours and incomplete
                     fs::remove_file(&path).ok();
                     named(e, &path)
@@ -175,11 +177,14 @@ pub(crate) mod tests {
     use crate::logger::{Setup, decode_samples};
     use jiff::civil::date;
 
-    /// An empty folder in the temp dir, removed by `drop`.
+    /// An empty folder in the temp dir, removed by `drop`; its own for every
+    /// call, since tests run in parallel.
     pub struct Scratch(pub PathBuf);
     impl Scratch {
         pub fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("dl120th-test-{}-{name}", std::process::id()));
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("dl120th-test-{}-{n}-{name}", std::process::id()));
             fs::remove_dir_all(&dir).ok();
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -255,7 +260,10 @@ pub(crate) mod tests {
         // names Windows does not allow
         let odd = save_csv(&folder, r#"a:b\c*?"<>|"#, start, &cet(), "e").unwrap();
         assert_eq!(odd, folder.join("a-b-c------ 2026-12-09 14.30.csv"));
-        assert_eq!(list_names(&folder).len(), 5, "every file is in the folder");
+        // control characters from a garbled record
+        let garbled = save_csv(&folder, "a\u{1}b\tc\u{7f}", start, &cet(), "f").unwrap();
+        assert_eq!(garbled, folder.join("a-b-c- 2026-12-09 14.30.csv"));
+        assert_eq!(list_names(&folder).len(), 6, "every file is in the folder");
     }
 
     #[test]
