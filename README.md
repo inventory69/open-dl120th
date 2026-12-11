@@ -19,6 +19,14 @@ packaging/rpm.sh
 sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.1.1-0.x86_64.rpm
 ```
 
+On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit with the same files (needs
+`base-devel`; the build runs the tests):
+
+```sh
+cd packaging/arch && makepkg
+sudo pacman -U dl120th-0.1.1-1-x86_64.pkg.tar.zst
+```
+
 Plug the logger in again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked`
 puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
 
