@@ -82,6 +82,9 @@ Section
     File "${FILES}\dl120th.inf"
     File "${FILES}\driver.ps1"
     WriteUninstaller "$INSTDIR\uninstall.exe"
+    ; one entry, also over a setup that ran in the other language
+    Delete "$SMPROGRAMS\Datenlogger.lnk"
+    Delete "$SMPROGRAMS\Data Logger.lnk"
     CreateShortcut "$SMPROGRAMS\$(NAME).lnk" "$INSTDIR\Datenlogger.exe"
 
     WriteRegStr HKLM "${UNINSTALL}" DisplayName "$(NAME)"
