@@ -62,7 +62,7 @@ pub fn local(t: Timestamp, tz: &TimeZone) -> ZonedDateTime {
     t.to_zoned_datetime(tz.clone())
 }
 /// "21,3", "21.3"
-pub fn decimal(v: f64, digits: usize) -> String {
+fn decimal(v: f64, digits: usize) -> String {
     let text = format!("{v:.digits$}");
     if english() { text } else { text.replace('.', ",") }
 }

@@ -4,7 +4,6 @@ pkgver=0.3.0
 pkgrel=1
 pkgdesc='Read and start the Voltcraft DL-120TH temperature and humidity logger'
 arch=(x86_64)
-# no license chosen yet
 license=('MIT OR Apache-2.0')
 depends=(gcc-libs glibc)
 makedepends=(cargo git)
