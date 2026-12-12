@@ -20,8 +20,8 @@ docker run --rm -v "$PWD/target/windows:/out" rust:1-trixie sh -euc "
     # the same program twice: for the command line, and for the start menu,
     # where Windows would open a console next to the window
     cp /src/target/x86_64-pc-windows-gnu/release/dl120th.exe .
-    x86_64-w64-mingw32-objcopy --subsystem windows dl120th.exe Datenlogger.exe
+    x86_64-w64-mingw32-objcopy --subsystem windows dl120th.exe open-dl120th.exe
     cp /src/LICENSE-MIT /src/LICENSE-APACHE /src/THIRD-PARTY-LICENSES.txt .
     makensis -V2 -WX -INPUTCHARSET UTF8 -DVERSION=$v -DFILES=. setup.nsi
-    cp dl120th-$v-setup.exe dl120th.exe Datenlogger.exe /out"
-ls "target/windows/dl120th-$v-setup.exe"
+    cp open-dl120th-$v-setup.exe dl120th.exe open-dl120th.exe /out"
+ls "target/windows/open-dl120th-$v-setup.exe"

@@ -1,11 +1,14 @@
 # Builds the last commit of this repository: cd packaging/arch && makepkg
-pkgname=dl120th
+pkgname=open-dl120th
 pkgver=0.3.0
 pkgrel=1
 pkgdesc='Read and start the Voltcraft DL-120TH temperature and humidity logger'
 arch=(x86_64)
 license=('MIT OR Apache-2.0')
 depends=(gcc-libs glibc)
+# the package was called dl120th up to 0.3.0
+provides=("dl120th=$pkgver")
+conflicts=(dl120th)
 makedepends=(cargo git)
 # the window works without them, with a plainer font, a folder in the home instead of
 # the documents folder, and without "open in LibreOffice"
@@ -36,10 +39,10 @@ check() {
 
 package() {
     cd "$pkgname"
-    install -Dm755 target/release/$pkgname -t "$pkgdir/usr/bin/"
-    install -Dm644 packaging/70-$pkgname.rules -t "$pkgdir/usr/lib/udev/rules.d/"
-    install -Dm644 packaging/$pkgname.desktop -t "$pkgdir/usr/share/applications/"
-    install -Dm644 packaging/$pkgname.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
+    install -Dm755 target/release/dl120th -t "$pkgdir/usr/bin/"
+    install -Dm644 packaging/70-dl120th.rules -t "$pkgdir/usr/lib/udev/rules.d/"
+    install -Dm644 packaging/dl120th.desktop -t "$pkgdir/usr/share/applications/"
+    install -Dm644 packaging/dl120th.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
     install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
     install -Dm644 LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
 }

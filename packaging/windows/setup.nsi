@@ -14,9 +14,9 @@ ManifestDPIAware true
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\dl120th"
 
 Name "$(NAME)"
-OutFile "${FILES}\dl120th-${VERSION}-setup.exe"
+OutFile "${FILES}\open-dl120th-${VERSION}-setup.exe"
 InstallDir "$PROGRAMFILES64\dl120th"
-BrandingText "dl120th ${VERSION}"
+BrandingText "open-dl120th ${VERSION}"
 
 !define MUI_ICON "${FILES}\dl120th.ico"
 !define MUI_UNICON "${FILES}\dl120th.ico"
@@ -77,22 +77,24 @@ FunctionEnd
 
 Section
     SetOutPath "$INSTDIR"
-    File "${FILES}\Datenlogger.exe"
+    File "${FILES}\open-dl120th.exe"
     File "${FILES}\dl120th.exe"
     File "${FILES}\dl120th.inf"
     File "${FILES}\driver.ps1"
     File "${FILES}\LICENSE-MIT"
     File "${FILES}\LICENSE-APACHE"
     File "${FILES}\THIRD-PARTY-LICENSES.txt"
+    ; the window's program up to 0.3.0
+    Delete "$INSTDIR\Datenlogger.exe"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     ; one entry, also over a setup that ran in the other language
     Delete "$SMPROGRAMS\Datenlogger.lnk"
     Delete "$SMPROGRAMS\Data Logger.lnk"
-    CreateShortcut "$SMPROGRAMS\$(NAME).lnk" "$INSTDIR\Datenlogger.exe"
+    CreateShortcut "$SMPROGRAMS\$(NAME).lnk" "$INSTDIR\open-dl120th.exe"
 
     WriteRegStr HKLM "${UNINSTALL}" DisplayName "$(NAME)"
     WriteRegStr HKLM "${UNINSTALL}" DisplayVersion "${VERSION}"
-    WriteRegStr HKLM "${UNINSTALL}" DisplayIcon "$INSTDIR\Datenlogger.exe"
+    WriteRegStr HKLM "${UNINSTALL}" DisplayIcon "$INSTDIR\open-dl120th.exe"
     WriteRegStr HKLM "${UNINSTALL}" InstallLocation "$INSTDIR"
     WriteRegStr HKLM "${UNINSTALL}" UninstallString '"$INSTDIR\uninstall.exe"'
     WriteRegDWORD HKLM "${UNINSTALL}" NoModify 1
@@ -113,7 +115,7 @@ Section Uninstall
     ; installed in either language
     Delete "$SMPROGRAMS\Datenlogger.lnk"
     Delete "$SMPROGRAMS\Data Logger.lnk"
-    Delete "$INSTDIR\Datenlogger.exe"
+    Delete "$INSTDIR\open-dl120th.exe"
     Delete "$INSTDIR\dl120th.exe"
     Delete "$INSTDIR\dl120th.inf"
     Delete "$INSTDIR\driver.ps1"

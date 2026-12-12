@@ -1,10 +1,15 @@
 [package]
-name = "dl120th"
+name = "open-dl120th"
 version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 # not on crates.io (packaging/about.toml relies on it)
 publish = false
+
+# the command keeps the model number
+[[bin]]
+name = "dl120th"
+path = "src/main.rs"
 
 [dependencies]
 eframe = "0.38"

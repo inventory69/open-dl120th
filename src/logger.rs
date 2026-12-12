@@ -363,7 +363,7 @@ fn find() -> io::Result<nusb::DeviceInfo> {
         .ok_or_else(|| {
             #[cfg(windows)]
             if plugged_in() {
-                let msg = "Windows has no driver for the logger; run the setup of dl120th again";
+                let msg = "Windows has no driver for the logger; run the setup of open-dl120th again";
                 return io::Error::new(io::ErrorKind::Unsupported, msg);
             }
             io::Error::new(io::ErrorKind::NotFound, "no DL-120TH logger found")

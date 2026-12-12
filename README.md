@@ -3,8 +3,9 @@
 A free program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The
 vendor software only ever ran on old Windows versions; this replaces it. The program itself is called `dl120th`.
 
-Status: early. A window (German or English) and a command line read the logger's settings and all readings and start a
-new measurement.
+Status: works on Linux and Windows, tested with one logger. A window (German or English) and a command line read the
+logger's settings and all readings, start a new measurement and show temperature and humidity as charts. There are no
+prebuilt packages yet; the scripts below build them from the source.
 
 ## Install
 
@@ -16,7 +17,7 @@ rule, the menu entry and the icon:
 
 ```sh
 packaging/rpm.sh
-sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.3.0-0.x86_64.rpm
+sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/open-dl120th-0.3.0-0.x86_64.rpm
 ```
 
 On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit with the same files (needs
@@ -24,25 +25,26 @@ On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit wit
 
 ```sh
 cd packaging/arch && makepkg
-sudo pacman -U dl120th-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U open-dl120th-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
-Plug the logger in again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked`
-puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
+Both packages replace the package `dl120th` of earlier versions (pacman asks before it removes it). Plug the logger in
+again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked` puts the program into
+`~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
 
 ### Windows
 
 `packaging/windows/build.sh` builds a setup of the last commit in a container (needs Docker):
-`target/windows/dl120th-0.3.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry
-"Data Logger" ("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, and can be
-removed in the Windows settings; the saved measurements stay. The setup speaks the language of Windows, German or
-English. It is not signed, so Windows warns before it runs.
+`target/windows/open-dl120th-0.3.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry "Data
+Logger" ("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, also over an
+earlier version, and can be removed in the Windows settings; the saved measurements stay. The setup speaks the language
+of Windows, German or English. It is not signed, so Windows warns before it runs.
 
 The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
 brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
 certificate that is deleted again, with its key, as soon as the package is installed. No other tool (Zadig) is needed.
 
-There are two programs in `C:\Program Files\dl120th`: `Datenlogger.exe` opens the window, `dl120th.exe` is the
+There are two programs in `C:\Program Files\dl120th`: `open-dl120th.exe` opens the window, `dl120th.exe` is the
 command line. The license texts are there too.
 
 ## Window

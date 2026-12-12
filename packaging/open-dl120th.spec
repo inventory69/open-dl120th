@@ -1,5 +1,5 @@
 # Built by packaging/rpm.sh, which also makes the two sources.
-Name:           dl120th
+Name:           open-dl120th
 Version:        0.3.0
 Release:        0
 Summary:        Read and start the Voltcraft DL-120TH temperature and humidity logger
@@ -8,6 +8,9 @@ Source0:        %{name}-%{version}.tar.gz
 Source1:        vendor.tar.zst
 BuildRequires:  cargo-packaging
 BuildRequires:  zstd
+# the package was called dl120th up to 0.3.0
+Provides:       dl120th = %{version}
+Obsoletes:      dl120th < %{version}
 # the window works without them, with a plainer font, a folder in the home instead of
 # the documents folder, and without "open in LibreOffice"
 Recommends:     fontconfig
@@ -19,7 +22,7 @@ Recommends:     xdg-utils
 A window and a command line for the Voltcraft DL-120TH USB data logger: read the
 readings into CSV files, start a new measurement and look at temperature and
 humidity as charts. A udev rule lets the logged-in user use the logger without
-root.
+root. The command is dl120th.
 
 %prep
 %autosetup -a1
@@ -28,10 +31,10 @@ root.
 %{cargo_build} --locked
 
 %install
-install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
-install -Dm644 packaging/70-%{name}.rules %{buildroot}%{_udevrulesdir}/70-%{name}.rules
-install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
-install -Dm644 packaging/%{name}.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
+install -Dm755 target/release/dl120th %{buildroot}%{_bindir}/dl120th
+install -Dm644 packaging/70-dl120th.rules %{buildroot}%{_udevrulesdir}/70-dl120th.rules
+install -Dm644 packaging/dl120th.desktop %{buildroot}%{_datadir}/applications/dl120th.desktop
+install -Dm644 packaging/dl120th.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/dl120th.svg
 
 %check
 %{cargo_test} --locked
@@ -39,9 +42,9 @@ install -Dm644 packaging/%{name}.svg %{buildroot}%{_datadir}/icons/hicolor/scala
 %files
 %license LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt
 %doc README.md
-%{_bindir}/%{name}
-%{_udevrulesdir}/70-%{name}.rules
-%{_datadir}/applications/%{name}.desktop
-%{_datadir}/icons/hicolor/scalable/apps/%{name}.svg
+%{_bindir}/dl120th
+%{_udevrulesdir}/70-dl120th.rules
+%{_datadir}/applications/dl120th.desktop
+%{_datadir}/icons/hicolor/scalable/apps/dl120th.svg
 
 %changelog
