@@ -1,5 +1,6 @@
 //! The two charts of a measurement (temperature and humidity on one time
-//! axis) and the German formats the window shows numbers and times in.
+//! axis) and the formats the window shows numbers and times in, German or
+//! English.
 
 use eframe::egui::{self, Color32, FontId, Id, RichText, Ui};
 use egui_plot::{
@@ -11,26 +12,44 @@ use jiff::{Span, Timestamp, ToSpan, ZonedDateTime};
 
 use crate::air::{self, Jump, Kind};
 use crate::gui::{Palette, semibold};
+use crate::lang::{english, pick, tr};
 use crate::store::Measurement;
 
 const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const MONTHS: [&str; 12] =
     ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.", "Dez."];
+const WEEKDAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// "Mi 9.12."
+fn month(z: &ZonedDateTime) -> &'static str {
+    (if english() { MONTHS_EN } else { MONTHS })[z.month() as usize - 1]
+}
+/// "9.12." or "9 Dec"
+fn day_month(z: &ZonedDateTime) -> String {
+    if english() { format!("{} {}", z.day(), month(z)) } else { format!("{}.{}.", z.day(), z.month()) }
+}
+/// "9.12.2026" or "9 Dec 2026"
+fn date(z: &ZonedDateTime) -> String {
+    if english() { format!("{} {}", day_month(z), z.year()) } else { format!("{}{}", day_month(z), z.year()) }
+}
+/// "Mi 9.12.", "Wed 9 Dec"
 fn short_day(z: &ZonedDateTime) -> String {
-    format!("{} {}.{}.", WEEKDAYS[z.weekday().to_monday_zero_offset() as usize], z.day(), z.month())
+    let weekday = (if english() { WEEKDAYS_EN } else { WEEKDAYS })[z.weekday().to_monday_zero_offset() as usize];
+    format!("{weekday} {}", day_month(z))
 }
-/// "Mi 9.12.2026"
+/// "Mi 9.12.2026", "Wed 9 Dec 2026"
 pub fn day(z: &ZonedDateTime) -> String {
-    format!("{}{}", short_day(z), z.year())
+    let weekday = (if english() { WEEKDAYS_EN } else { WEEKDAYS })[z.weekday().to_monday_zero_offset() as usize];
+    format!("{weekday} {}", date(z))
 }
-/// "20.11.–9.12.2026", "30.12.2026–2.1.2027", or the one day
+/// "20.11.–9.12.2026", "30.12.2026–2.1.2027", or the one day; in English
+/// "20 Nov – 9 Dec 2026"
 pub fn days(a: &ZonedDateTime, b: &ZonedDateTime) -> String {
+    let dash = if english() { " – " } else { "–" };
     match (a.date() == b.date(), a.year() == b.year()) {
         (true, _) => day(a),
-        (false, true) => format!("{}.{}.–{}.{}.{}", a.day(), a.month(), b.day(), b.month(), b.year()),
-        (false, false) => format!("{}.{}.{}–{}.{}.{}", a.day(), a.month(), a.year(), b.day(), b.month(), b.year()),
+        (false, true) => format!("{}{dash}{}", day_month(a), date(b)),
+        (false, false) => format!("{}{dash}{}", date(a), date(b)),
     }
 }
 /// "Mi 9.12.2026, 14:30"
@@ -42,17 +61,18 @@ pub fn day_time(z: &ZonedDateTime) -> String {
 pub fn local(t: Timestamp, tz: &TimeZone) -> ZonedDateTime {
     t.to_zoned_datetime(tz.clone())
 }
-/// "21,3"
-fn decimal(v: f64, digits: usize) -> String {
-    format!("{v:.digits$}").replace('.', ",")
+/// "21,3", "21.3"
+pub fn decimal(v: f64, digits: usize) -> String {
+    let text = format!("{v:.digits$}");
+    if english() { text } else { text.replace('.', ",") }
 }
-/// "16.000"
+/// "16.000", "16,000"
 pub fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(if english() { ',' } else { '.' });
         }
         out.push(c);
     }
@@ -60,21 +80,28 @@ pub fn count(n: u64) -> String {
 }
 /// "8 Stunden", "1 Tag", "333 Tage"
 pub fn duration(secs: i64) -> String {
-    let (n, one, many) = match secs {
-        s if s < 2 * 3600 => (s / 60, "Minute", "Minuten"),
-        s if s < 2 * 86_400 => (s / 3600, "Stunde", "Stunden"),
-        s => (s / 86_400, "Tag", "Tage"),
+    let (n, unit) = match secs {
+        s if s < 2 * 3600 => (s / 60, [("Minute", "Minuten"), ("minute", "minutes")]),
+        s if s < 2 * 86_400 => (s / 3600, [("Stunde", "Stunden"), ("hour", "hours")]),
+        s => (s / 86_400, [("Tag", "Tage"), ("day", "days")]),
     };
+    let (one, many) = unit[english() as usize];
     format!("{} {}", count(n.max(0) as u64), if n == 1 { one } else { many })
 }
-/// "alle 10 Minuten"
+/// "alle 10 Minuten", "every 10 minutes"
 pub fn every(secs: u32) -> String {
     match secs {
-        60 => "jede Minute".into(),
-        3600 => "jede Stunde".into(),
-        s if s < 60 => format!("alle {s} Sekunden"),
-        s if s < 3600 => format!("alle {} Minuten", s / 60),
-        s => format!("alle {} Stunden", s / 3600),
+        60 => tr!("jede Minute", "every minute"),
+        3600 => tr!("jede Stunde", "every hour"),
+        s if s < 60 => tr!("alle {s} Sekunden", "every {s} seconds"),
+        s if s < 3600 => {
+            let m = s / 60;
+            tr!("alle {m} Minuten", "every {m} minutes")
+        }
+        s => {
+            let h = s / 3600;
+            tr!("alle {h} Stunden", "every {h} hours")
+        }
     }
 }
 
@@ -230,9 +257,9 @@ fn time_label(mark: GridMark, tz: &TimeZone) -> String {
     } else if mark.step_size < seconds((Unit::Month, 1)) {
         short_day(&z)
     } else if mark.step_size < seconds((Unit::Year, 1)) && z.month() != 1 {
-        MONTHS[z.month() as usize - 1].into()
+        month(&z).into()
     } else if mark.step_size < seconds((Unit::Year, 1)) {
-        format!("{} {}", MONTHS[0], z.year())
+        format!("{} {}", month(&z), z.year())
     } else {
         z.year().to_string()
     }
@@ -290,18 +317,22 @@ struct Series {
     points: Vec<PlotPoint>,
 }
 
-/// The relative humidity the charts mark, with what it means: the
-/// Umweltbundesamt's limits for mould at a surface over a longer time.
-const DAMP: [(f64, &str); 2] = [
+/// The relative humidity the charts mark, with what it means in German and
+/// English: the Umweltbundesamt's limits for mould at a surface over a longer time.
+const DAMP: [(f64, &str, &str); 2] = [
     (
         70.0,
         "So lange war die Luft feuchter als 70 %. Hält das über Tage an, kann an kühlen Wänden, in Ecken und \
             hinter Schränken Schimmel wachsen (Umweltbundesamt).",
+        "How long the air was damper than 70 %. If that lasts for days, mould can grow on cool walls, in corners \
+            and behind cupboards (German Environment Agency).",
     ),
     (
         80.0,
         "So lange war die Luft feuchter als 80 %. Ab da wachsen an einer Wand viele Schimmelpilze \
             (Umweltbundesamt).",
+        "How long the air was damper than 80 %. From there, many moulds grow on a wall (German Environment \
+            Agency).",
     ),
 ];
 
@@ -326,8 +357,18 @@ impl Chart {
         };
         let unit = if measurement.fahrenheit { "°F" } else { "°C" };
         let series = [
-            Series { name: "Temperatur", unit, color: |p| p.temperature, points: points(|r| r.temp) },
-            Series { name: "Luftfeuchte", unit: "%", color: |p| p.humidity, points: points(|r| r.humidity) },
+            Series {
+                name: pick("Temperatur", "Temperature"),
+                unit,
+                color: |p| p.temperature,
+                points: points(|r| r.temp),
+            },
+            Series {
+                name: pick("Luftfeuchte", "Humidity"),
+                unit: "%",
+                color: |p| p.humidity,
+                points: points(|r| r.humidity),
+            },
         ];
         let celsius = |t: f64| if measurement.fahrenheit { (t - 32.0) * 5.0 / 9.0 } else { t };
         let water: Vec<f64> = measurement.readings.iter().map(|r| air::water(celsius(r.temp), r.humidity)).collect();
@@ -348,9 +389,11 @@ impl Chart {
     /// What to do about the water that comes in at the same time most days.
     pub fn advice(&self) -> Option<String> {
         self.moist_hour.map(|h| {
-            format!(
+            tr!(
                 "Feuchte kam meist gegen {h} Uhr dazu, ohne dass danach gelüftet wurde. \
-                 Dann am besten gleich 5 bis 10 Minuten lüften."
+                 Dann am besten gleich 5 bis 10 Minuten lüften.",
+                "Moisture came in mostly around {h}:00, with no airing after it. \
+                 It is best to air the room for 5 to 10 minutes right then."
             )
         })
     }
@@ -403,14 +446,18 @@ impl Chart {
                     figures.push((job, hint));
                 };
                 if let Some((lo, hi, mean)) = stats(in_view) {
-                    for (label, v) in [("Tiefstwert", lo), ("Mittelwert", mean), ("Höchstwert", hi)] {
+                    for (label, v) in [
+                        (pick("Tiefstwert", "Lowest"), lo),
+                        (pick("Mittelwert", "Average"), mean),
+                        (pick("Höchstwert", "Highest"), hi),
+                    ] {
                         figure(label, format!("{} {}", decimal(v, 1), series.unit), None);
                     }
                     if let (true, Some(secs)) = (bottom, interval) {
-                        for (limit, hint) in DAMP {
+                        for (limit, de, en) in DAMP {
                             let n = in_view.iter().filter(|p| p.y > limit).count() as i64;
-                            let time = if n == 0 { "nie".into() } else { duration(n * secs) };
-                            figure(&format!("über {limit} %"), time, Some(hint));
+                            let time = if n == 0 { pick("nie", "never").into() } else { duration(n * secs) };
+                            figure(&tr!("über {limit} %", "above {limit} %"), time, Some(pick(de, en)));
                         }
                     }
                 }
@@ -491,19 +538,28 @@ impl Chart {
                             Ok(j) => {
                                 let change = decimal(this.jumps[j].change.abs(), 1);
                                 match this.jumps[j].kind {
-                                    Kind::Aired => format!("\nGelüftet? {change} g/m³ weniger Wasser in 30 Minuten"),
-                                    Kind::Moister => format!("\nFeuchte kam dazu: {change} g/m³ mehr in 30 Minuten"),
+                                    Kind::Aired => tr!(
+                                        "\nGelüftet? {change} g/m³ weniger Wasser in 30 Minuten",
+                                        "\nAired? {change} g/m³ less water in 30 minutes"
+                                    ),
+                                    Kind::Moister => tr!(
+                                        "\nFeuchte kam dazu: {change} g/m³ mehr in 30 Minuten",
+                                        "\nMoisture came in: {change} g/m³ more in 30 minutes"
+                                    ),
                                 }
                             }
                             Err(_) => String::new(),
                         };
+                        let (water, dew) = (decimal(this.water[i], 1), decimal(this.dew_point(i), 1));
                         Some(format!(
-                            "{}\n{} {unit}   {} %\n{} g/m³ Wasser · Taupunkt {} {unit}{jump}",
+                            "{}\n{} {unit}   {} %\n{}{jump}",
                             day_time(&local(r.time, tz)),
                             decimal(r.temp, 1),
                             decimal(r.humidity, 1),
-                            decimal(this.water[i], 1),
-                            decimal(this.dew_point(i), 1),
+                            tr!(
+                                "{water} g/m³ Wasser · Taupunkt {dew} {unit}",
+                                "{water} g/m³ water · dew point {dew} {unit}"
+                            ),
                         ))
                     });
                 let response = plot.show(ui, |plot| {
@@ -536,7 +592,7 @@ impl Chart {
                         );
                     }
                     if bottom {
-                        for (limit, _) in DAMP {
+                        for (limit, ..) in DAMP {
                             let dashed = LineStyle::Dashed { length: 6.0 };
                             plot.hline(HLine::new(format!("{limit} %"), limit).color(p.muted).style(dashed));
                         }
@@ -559,23 +615,40 @@ impl Chart {
     }
 
     /// The text beside the humidity title when there are no marks for the interval.
-    const NO_MARKS: &str = "Lüften markiert das Programm nur bei einem Takt bis 30 Minuten.";
+    fn no_marks_text() -> &'static str {
+        pick(
+            "Lüften markiert das Programm nur bei einem Takt bis 30 Minuten.",
+            "Airing is marked only at an interval of up to 30 minutes.",
+        )
+    }
+
     /// The keys of the marks: pointing up, text, what it means.
-    const MARKS: [(bool, &str, &str); 2] = [
-        (
-            false,
-            "gelüftet?",
-            "Die Wassermenge in der Luft fiel in einer halben Stunde um mindestens 0,5 g/m³. Meist war ein Fenster \
-             offen. Das zeigt sich nur, wenn die Luft draußen trockener ist, also vor allem in der Heizzeit; kurzes \
-             Lüften kann zwischen zwei Messwerte fallen.",
-        ),
-        (
-            true,
-            "Feuchte kam dazu",
-            "Die Wassermenge in der Luft stieg in einer halben Stunde um mindestens 0,5 g/m³: Kochen, Duschen, \
-             Wäsche, Besuch, im Sommer auch feuchte Luft von draußen.",
-        ),
-    ];
+    fn marks() -> [(bool, &'static str, &'static str); 2] {
+        [
+            (
+                false,
+                pick("gelüftet?", "aired?"),
+                pick(
+                    "Die Wassermenge in der Luft fiel in einer halben Stunde um mindestens 0,5 g/m³. Meist war ein \
+                     Fenster offen. Das zeigt sich nur, wenn die Luft draußen trockener ist, also vor allem in der \
+                     Heizzeit; kurzes Lüften kann zwischen zwei Messwerte fallen.",
+                    "The water in the air fell by at least 0.5 g/m³ within half an hour. Mostly a window was \
+                     open. That shows only when the air outside is drier, so mainly in the heating season; a short \
+                     airing can fall between two readings.",
+                ),
+            ),
+            (
+                true,
+                pick("Feuchte kam dazu", "moisture came in"),
+                pick(
+                    "Die Wassermenge in der Luft stieg in einer halben Stunde um mindestens 0,5 g/m³: Kochen, \
+                     Duschen, Wäsche, Besuch, im Sommer auch feuchte Luft von draußen.",
+                    "The water in the air rose by at least 0.5 g/m³ within half an hour: cooking, a shower, \
+                     laundry, visitors, in summer also damp air from outside.",
+                ),
+            ),
+        ]
+    }
 
     /// Whether readings are too far apart for marks (see `air::jumps`).
     fn no_marks(&self) -> bool {
@@ -587,25 +660,25 @@ impl Chart {
         let text = |t: &str| ui.painter().layout_no_wrap(t.into(), FontId::proportional(15.0), Color32::WHITE).size().x;
         let spacing = ui.spacing().item_spacing.x;
         if self.no_marks() {
-            text(Self::NO_MARKS)
+            text(Self::no_marks_text())
         } else if self.jumps.is_empty() {
             0.0
         } else {
-            Self::MARKS.iter().map(|(_, t, _)| 12.0 + text(t) + 12.0 + 3.0 * spacing).sum()
+            Self::marks().iter().map(|(_, t, _)| 12.0 + text(t) + 12.0 + 3.0 * spacing).sum()
         }
     }
 
     /// What the marks on the humidity chart mean, or why there are none.
     fn keys(&self, ui: &mut Ui, p: &Palette) {
         if self.no_marks() {
-            ui.label(RichText::new(Self::NO_MARKS).size(15.0).color(p.muted));
+            ui.label(RichText::new(Self::no_marks_text()).size(15.0).color(p.muted));
             return;
         }
         if self.jumps.is_empty() {
             return;
         }
         ui.horizontal(|ui| {
-            for (up, text, hint) in Self::MARKS {
+            for (up, text, hint) in Self::marks() {
                 let color = if up { p.moist } else { p.positive };
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 let (c, h) = (rect.center(), 6.0);
@@ -664,6 +737,28 @@ mod tests {
         assert_eq!((duration(60), duration(2 * 86_400)), ("1 Minute".into(), "2 Tage".into()));
         let every: Vec<String> = [2, 60, 600, 3600, 86_400].into_iter().map(every).collect();
         assert_eq!(every, ["alle 2 Sekunden", "jede Minute", "alle 10 Minuten", "jede Stunde", "alle 24 Stunden"]);
+    }
+
+    #[test]
+    fn formats_numbers_and_times_the_english_way() {
+        crate::lang::set_english(true);
+        assert_eq!(
+            (decimal(21.25, 1), count(16_000), count(1_000_000)),
+            ("21.2".into(), "16,000".into(), "1,000,000".into())
+        );
+        let z = date(2026, 12, 9).at(8, 5, 0, 0).to_zoned_datetime(cet()).unwrap();
+        assert_eq!(day_time(&z), "Wed 9 Dec 2026, 8:05");
+        let other = |y, m, d| date(y, m, d).at(23, 0, 0, 0).to_zoned_datetime(cet()).unwrap();
+        assert_eq!(days(&other(2026, 11, 20), &z), "20 Nov – 9 Dec 2026");
+        assert_eq!(days(&z, &other(2027, 1, 2)), "9 Dec 2026 – 2 Jan 2027");
+        assert_eq!((duration(60), duration(16_000 * 1800)), ("1 minute".into(), "333 days".into()));
+        let every: Vec<String> = [2, 60, 600, 3600, 86_400].into_iter().map(every).collect();
+        assert_eq!(every, ["every 2 seconds", "every minute", "every 10 minutes", "every hour", "every 24 hours"]);
+        assert_eq!(
+            labels((Unit::Month, 1), at(2026, 10, 15, 0, 0), at(2027, 2, 2, 0, 0)),
+            ["Nov", "Dec", "Jan 2027", "Feb"]
+        );
+        assert_eq!(labels((Unit::Week, 1), at(2026, 12, 2, 9, 0), at(2026, 12, 15, 0, 0)), ["Mon 7 Dec", "Mon 14 Dec"]);
     }
 
     #[test]

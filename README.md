@@ -3,8 +3,8 @@
 A program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The vendor
 software only ever ran on old Windows versions; this replaces it.
 
-Status: early. A window (German) and a command line read the logger's settings and all readings and start a new
-measurement.
+Status: early. A window (German or English) and a command line read the logger's settings and all readings and start a
+new measurement.
 
 ## Install
 
@@ -34,8 +34,9 @@ puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then 
 
 `packaging/windows/build.sh` builds a setup of the last commit in a container (needs Docker):
 `target/windows/dl120th-0.3.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry
-"Datenlogger" in the start menu and the driver package for the logger, and can be removed in the Windows settings;
-the saved measurements stay. The setup is not signed, so Windows warns before it runs.
+"Data Logger" ("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, and can be
+removed in the Windows settings; the saved measurements stay. The setup speaks the language of Windows, German or
+English. It is not signed, so Windows warns before it runs.
 
 The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
 brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
@@ -46,26 +47,30 @@ command line.
 
 ## Window
 
-`dl120th` without arguments opens the window. Its texts are German, written for people who do not use a terminal.
+`dl120th` without arguments opens the window, written for people who do not use a terminal. It speaks German on a
+German system and English elsewhere: on Linux the first of `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` that is
+set decides, on Windows the display language. Numbers and dates follow the language (`21,5` and `Mi 9.12.2026`, or
+`21.5` and `Wed 9 Dec 2026`). The German labels are given in brackets below.
 
-- **Messwerte holen** reads all readings and saves them as CSV in the folder `Datenlogger` inside the documents
-  folder, named after the measurement and its start time. Reading the same readings again saves no second copy; a file
+- **Fetch readings** (*Messwerte holen*) reads all readings and saves them as CSV in the folder `Data Logger`
+  (`Datenlogger` on a German system; if one of the two exists already, that one) inside the documents folder, named
+  after the measurement and its start time. Reading the same readings again saves no second copy; a file
   is never overwritten. Afterwards the window says that the measurement has ended (unless the memory was full). If
   the logger holds only its first reading, it names the cause: an interval under 30 s (which older versions
   offered), or else a measurement read before or a flat battery.
-- **Neue Messung starten** asks for a name, the interval (with how long the memory lasts), immediate or button start
-  and the alarm limits. It reads and saves the readings on the logger first, with the file on the disk before the
-  logger is erased, and starts nothing if that fails. Once started, both buttons stay locked until the logger is
-  unplugged, so that no click reads the new measurement and so ends it.
-- **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
-  and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
-  of what is visible. The humidity chart also marks airing and moisture and counts the time above 70 and 80 %
-  (see [What the readings tell](#what-the-readings-tell)). A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file, as it is
-  shown (dark in the dark theme).
-- **Darstellung** (bottom left) chooses light, dark or **Automatisch**, which follows the desktop: on Linux through
-  the XDG desktop portal, also when the desktop switches while the window is open; on Windows from the system's
-  setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on Windows in
-  `%APPDATA%\dl120th\theme`. Both themes use the desktop's font (Noto Sans, Segoe UI) at a large size.
+- **New measurement** (*Neue Messung starten*) asks for a name, the interval (with how long the memory lasts),
+  immediate or button start and the alarm limits. It reads and saves the readings on the logger first, with the file
+  on the disk before the logger is erased, and starts nothing if that fails. Once started, both buttons stay locked
+  until the logger is unplugged, so that no click reads the new measurement and so ends it.
+- **Saved measurements** (*Gespeicherte Messungen*) lists the saved CSV files. Temperature and humidity are shown as
+  two charts that zoom and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean
+  and highest value of what is visible. The humidity chart also marks airing and moisture and counts the time above
+  70 and 80 % (see [What the readings tell](#what-the-readings-tell)). A chart can be opened in LibreOffice Calc or
+  saved as a PNG next to its CSV file, as it is shown (dark in the dark theme).
+- **Appearance** (*Darstellung*, bottom left) chooses light, dark or **Automatic** (*Automatisch*), which follows the
+  desktop: on Linux through the XDG desktop portal, also when the desktop switches while the window is open; on
+  Windows from the system's setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on
+  Windows in `%APPDATA%\dl120th\theme`. Both themes use the desktop's font (Noto Sans, Segoe UI) at a large size.
 - The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
   ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
 - Without a time zone set on the computer the window reads and starts nothing, since every time would be wrong.
@@ -85,15 +90,16 @@ looking back at a measurement: the logger shows nothing while it measures, and r
 - **Water in the air** (g/m³) and the **dew point**, from temperature and humidity with the Magnus formula
   (coefficients of the WMO guide), in the tooltip of every reading. Unlike relative humidity, the water in the air
   does not change when a room is only heated or cools down; it changes when water comes in or goes out.
-- **gelüftet?** (green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
+- **aired?** (*gelüftet?*, green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
   mostly means a window was open. The readings drift far less than that (0.07 g/m³ over a week in an empty room).
-- **Feuchte kam dazu** (purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes. Within 6 hours after
-  an airing a rise only counts above the level before the airing; otherwise it is just the air coming back.
+- **moisture came in** (*Feuchte kam dazu*, purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes.
+  Within 6 hours after an airing a rise only counts above the level before the airing; otherwise it is just the air
+  coming back.
 - Both compare each reading with the one 30 minutes before it, and a run of such readings is marked once. With an
   interval over 30 minutes nothing is marked, and the window says so.
-- **über 70 %** and **über 80 %**: how long the visible readings were above that relative humidity, with the limits
-  of the German Umweltbundesamt's guide on mould (2024): 70 to 80 % at a surface over a longer time is enough for
-  mould to grow, from 80 % many species grow.
+- **above 70 %** and **above 80 %** (*über 70 %*, *über 80 %*): how long the visible readings were above that relative
+  humidity, with the limits of the German Umweltbundesamt's guide on mould (2024): 70 to 80 % at a surface over a
+  longer time is enough for mould to grow, from 80 % many species grow.
 - **Advice**: if a measurement covers a week or more and water came in at least five times without airing within
   two hours after it, and a third of those times fall within an hour of the same hour of the day, the window names
   that hour and advises airing for 5 to 10 minutes then (as the Umweltbundesamt advises after cooking or showering).
@@ -189,7 +195,7 @@ Pitfalls found on a real unit:
 - If the old readings cannot be read or saved, the window starts no new measurement. `dl120th start --force` can
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
-- The window is German only.
+- The window speaks German and English; every other language gets English.
 - Airing shows only while the air outside is drier than inside, so mostly in the heating season; in summer few
   airings are marked. Airing for a few minutes can fall between two readings 30 minutes apart; 10 minutes catch
   more of them, with the memory full after 111 days. The marks name no cause: water coming in can be cooking, a
@@ -198,7 +204,7 @@ Pitfalls found on a real unit:
   so the time is a lower bound for the wall. The sensor's humidity is accurate to ±3 % (vendor manual).
 - The window does not forecast: it knows neither the weather nor the air outside. The alarm LED with humidity
   limits, which could tell when to air while measuring, has not been tried on a unit.
-- On Linux, "Automatisch" needs a desktop portal that reports the colour scheme (KDE and GNOME do); without one the
+- On Linux, "Automatic" needs a desktop portal that reports the colour scheme (KDE and GNOME do); without one the
   window is light.
 - On a computer without a graphics driver (a virtual machine, for example) Windows draws the window on the processor:
   everything works, but zooming and moving the charts is sluggish.

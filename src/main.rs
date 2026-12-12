@@ -3,6 +3,7 @@ mod chart;
 #[cfg(test)]
 mod fake;
 mod gui;
+mod lang;
 mod logger;
 mod platform;
 mod store;
@@ -36,7 +37,10 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: cannot open the window: {e}\n{USAGE}");
-                platform::show_error(&format!("Das Fenster lässt sich nicht öffnen: {e}"));
+                platform::show_error(&lang::tr!(
+                    "Das Fenster lässt sich nicht öffnen: {e}",
+                    "The window cannot be opened: {e}"
+                ));
                 ExitCode::FAILURE
             }
         };

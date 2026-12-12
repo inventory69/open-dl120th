@@ -1,6 +1,6 @@
 //! The window: is a logger plugged in, fetch its readings, start a new
-//! measurement, and the saved measurements as charts. In German, for people
-//! who do not use the command line.
+//! measurement, and the saved measurements as charts. For people who do not
+//! use the command line, in German on a German system and in English elsewhere.
 //!
 //! The logger is only talked to when a button asks for it: reading it ends a
 //! running measurement (seen on a unit), and plugged in it drains its battery.
@@ -20,6 +20,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::chart::{Chart, count, day, day_time, days, duration, every, local};
+use crate::lang::{self, pick, tr};
 use crate::logger::{self, Config, INTERVALS, Logger, MAX_SAMPLES, Setup};
 use crate::{platform, store};
 
@@ -140,9 +141,10 @@ pub fn semibold() -> FontFamily {
 
 /// Open the window. `tz` is the local time zone, or why there is none.
 pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
+    lang::set_english(!platform::german());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Datenlogger")
+            .with_title(name())
             // matches packaging/dl120th.desktop, so the desktop shows its icon
             .with_app_id("dl120th")
             // for Windows and X11, which take the icon from the window
@@ -167,6 +169,11 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
             Ok(Box::new(App::new(device, tz, store::data_dir(), theme_file)))
         }),
     )
+}
+
+/// The program's name, as in packaging/dl120th.desktop.
+fn name() -> &'static str {
+    pick("Datenlogger", "Data Logger")
 }
 
 /// Check for a logger in the background and wake the window only when one is
@@ -373,21 +380,33 @@ fn work<P: Read + Write>(
 /// What to do about a logger that failed.
 fn explain(e: &io::Error) -> String {
     match e.kind() {
-        io::ErrorKind::NotFound => "Kein Logger gefunden. Bitte den Logger anstecken und nochmal versuchen.".into(),
-        io::ErrorKind::ResourceBusy => {
-            "Ein anderes Programm benutzt den Logger. Bitte das andere Programm schließen und nochmal versuchen.".into()
-        }
+        io::ErrorKind::NotFound => tr!(
+            "Kein Logger gefunden. Bitte den Logger anstecken und nochmal versuchen.",
+            "No logger found. Please plug in the logger and try again."
+        ),
+        io::ErrorKind::ResourceBusy => tr!(
+            "Ein anderes Programm benutzt den Logger. Bitte das andere Programm schließen und nochmal versuchen.",
+            "Another program is using the logger. Please close the other program and try again."
+        ),
         // only on Linux
-        io::ErrorKind::PermissionDenied => "Kein Zugriff auf den Logger. Bitte den Logger abziehen, wieder anstecken \
-             und nochmal versuchen. Hilft das nicht, fehlt die Geräteregel des Programms (udev)."
-            .into(),
+        io::ErrorKind::PermissionDenied => tr!(
+            "Kein Zugriff auf den Logger. Bitte den Logger abziehen, wieder anstecken und nochmal versuchen. Hilft \
+             das nicht, fehlt die Geräteregel des Programms (udev).",
+            "No access to the logger. Please unplug the logger, plug it in again and try again. If that does not \
+             help, the program's device rule (udev) is missing."
+        ),
         // only on Windows, where the setup installs the driver
-        io::ErrorKind::Unsupported => "Windows hat noch keinen passenden Treiber für den Logger. Bitte das Setup des \
-             Programms nochmal ausführen, dann den Logger abziehen und wieder anstecken."
-            .into(),
-        _ => format!(
+        io::ErrorKind::Unsupported => tr!(
+            "Windows hat noch keinen passenden Treiber für den Logger. Bitte das Setup des Programms nochmal \
+             ausführen, dann den Logger abziehen und wieder anstecken.",
+            "Windows has no driver for the logger yet. Please run the program's setup again, then unplug the \
+             logger and plug it in again."
+        ),
+        _ => tr!(
             "Der Logger antwortet nicht richtig. Bitte den Logger abziehen, wieder anstecken und nochmal versuchen.\n\
-             (Fehler: {e})"
+             (Fehler: {e})",
+            "The logger does not answer properly. Please unplug the logger, plug it in again and try again.\n\
+             (Error: {e})"
         ),
     }
 }
@@ -405,13 +424,24 @@ fn logger_name(input: &str) -> Result<String, &'static str> {
             'Ü' => name += "Ue",
             'ß' => name += "ss",
             c if c == ' ' || c.is_ascii_graphic() => name.push(c),
-            _ => return Err("Bitte nur Buchstaben ohne Akzente, Ziffern, Leerzeichen und einfache Satzzeichen."),
+            _ => {
+                return Err(pick(
+                    "Bitte nur Buchstaben ohne Akzente, Ziffern, Leerzeichen und einfache Satzzeichen.",
+                    "Please use only letters without accents, digits, spaces and plain punctuation.",
+                ));
+            }
         }
     }
     match name.len() {
-        0 => Err("Bitte einen Namen eingeben, zum Beispiel den Raum."),
+        0 => Err(pick(
+            "Bitte einen Namen eingeben, zum Beispiel den Raum.",
+            "Please enter a name, the room for example.",
+        )),
         1..=16 => Ok(name),
-        _ => Err("Der Name ist zu lang: Der Logger speichert höchstens 16 Zeichen, Umlaute zählen doppelt."),
+        _ => Err(pick(
+            "Der Name ist zu lang: Der Logger speichert höchstens 16 Zeichen, Umlaute zählen doppelt.",
+            "The name is too long: the logger keeps at most 16 characters, and umlauts count twice.",
+        )),
     }
 }
 
@@ -452,7 +482,9 @@ impl Form {
             humidity_limits: (self.humidity.0 as f32, self.humidity.1 as f32),
             led_alarm: self.alarm,
         };
-        setup.validate().map_err(|_| "Diese Einstellungen nimmt der Logger nicht an.")?;
+        setup.validate().map_err(|_| {
+            pick("Diese Einstellungen nimmt der Logger nicht an.", "The logger does not take these settings.")
+        })?;
         Ok(setup)
     }
 }
@@ -500,10 +532,12 @@ impl<P: Read + Write + 'static> App<P> {
             Ok(tz) => (tz, None),
             Err(e) => (
                 TimeZone::UTC,
-                Some(format!(
+                Some(tr!(
                     "Die Zeitzone dieses Computers ist nicht eingestellt ({e}). Ohne sie stimmen die Uhrzeiten \
                      der Messwerte nicht. Bitte die Zeitzone in den Systemeinstellungen festlegen und das \
-                     Programm neu starten."
+                     Programm neu starten.",
+                    "This computer's time zone is not set ({e}). Without it, the times of the readings are \
+                     wrong. Please set the time zone in the system settings and start the program again."
                 )),
             ),
         };
@@ -608,21 +642,32 @@ impl<P: Read + Write + 'static> App<P> {
         if let Ok(result) = self.pictures.1.try_recv() {
             self.picture = Picture::None;
             self.page_notice = match result {
-                Ok(path) => Notice::new(Tone::Positive, format!("Bild gespeichert: {}", path.display())),
-                Err(e) => Notice::new(Tone::Error, format!("Das Bild konnte nicht gespeichert werden ({e}).")),
+                Ok(path) => {
+                    let path = path.display();
+                    Notice::new(Tone::Positive, tr!("Bild gespeichert: {path}", "Picture saved: {path}"))
+                }
+                Err(e) => Notice::new(
+                    Tone::Error,
+                    tr!("Das Bild konnte nicht gespeichert werden ({e}).", "The picture could not be saved ({e})."),
+                ),
             };
         }
         // closing the window during a task would cut the logger off
         if ctx.input(|i| i.viewport().close_requested()) && self.job.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.logger_notice = Notice::new(Tone::Warning, "Bitte warten, bis der Logger fertig ist.");
+            self.logger_notice = Notice::new(
+                Tone::Warning,
+                pick("Bitte warten, bis der Logger fertig ist.", "Please wait until the logger is done."),
+            );
         }
     }
 
     fn start_job(&mut self, ctx: &egui::Context, task: Task, setup: Option<Setup>) {
         let (tx, rx) = mpsc::channel();
         let (open, tz, dir, ctx) = (self.device.open.clone(), self.tz.clone(), self.dir.clone(), ctx.clone());
+        let english = lang::english();
         std::thread::spawn(move || {
+            lang::set_english(english);
             let send = |msg| {
                 tx.send(msg).ok();
                 ctx.request_repaint();
@@ -638,7 +683,11 @@ impl<P: Read + Write + 'static> App<P> {
             self.refresh(Some(path));
             self.page_notice = None;
         }
-        let saved = if job.saved.is_some() { "\nDie bisherigen Messwerte sind gesichert." } else { "" };
+        let saved = if job.saved.is_some() {
+            pick("\nDie bisherigen Messwerte sind gesichert.", "\nThe readings so far are saved.")
+        } else {
+            ""
+        };
         self.logger_notice = match (job.task, result) {
             (Task::Fetch, Ok(config)) => {
                 let notice = self.fetched(&config);
@@ -649,32 +698,51 @@ impl<P: Read + Write + 'static> App<P> {
                 let name = config.name();
                 let how = every(config.interval_secs());
                 let text = if config.start_by_button() {
-                    format!(
+                    tr!(
                         "Die Messung „{name}“ ({how}) wartet auf den Knopf.\nBitte den Logger jetzt abziehen, an \
-                         den Messort bringen und dort den Knopf drücken, bis beide Lämpchen gleichzeitig blinken."
+                         den Messort bringen und dort den Knopf drücken, bis beide Lämpchen gleichzeitig blinken.",
+                        "The measurement “{name}” ({how}) waits for the button.\nPlease unplug the logger now, take \
+                         it where it is to measure and press its button there until both lights flash together."
                     )
                 } else {
-                    format!(
+                    tr!(
                         "Die Messung „{name}“ läuft ({how}).\nBitte den Logger jetzt abziehen und an den Messort \
-                         bringen."
+                         bringen.",
+                        "The measurement “{name}” is running ({how}).\nPlease unplug the logger now and take it \
+                         where it is to measure."
                     )
                 };
                 self.last_config = Some(config);
                 self.started = true;
                 Notice::new(Tone::Positive, text + saved)
             }
-            (task, Err(Failure::Save(e))) => Notice::new(
-                Tone::Error,
-                format!(
-                    "Die Messwerte konnten nicht gespeichert werden ({e}).{}",
-                    if task == Task::Start { "\nDie neue Messung wurde deshalb nicht gestartet." } else { "" }
-                ),
-            ),
+            (task, Err(Failure::Save(e))) => {
+                let not_started = match task {
+                    Task::Start => pick(
+                        "\nDie neue Messung wurde deshalb nicht gestartet.",
+                        "\nSo the new measurement was not started.",
+                    ),
+                    Task::Fetch => "",
+                };
+                Notice::new(
+                    Tone::Error,
+                    tr!(
+                        "Die Messwerte konnten nicht gespeichert werden ({e}).{not_started}",
+                        "The readings could not be saved ({e}).{not_started}"
+                    ),
+                )
+            }
             (Task::Fetch, Err(Failure::Logger(e))) => Notice::new(Tone::Error, explain(&e)),
-            (Task::Start, Err(Failure::Logger(e))) => Notice::new(
-                Tone::Error,
-                format!("Die neue Messung konnte nicht gestartet werden. {}{saved}", explain(&e)),
-            ),
+            (Task::Start, Err(Failure::Logger(e))) => {
+                let why = explain(&e);
+                Notice::new(
+                    Tone::Error,
+                    tr!(
+                        "Die neue Messung konnte nicht gestartet werden. {why}{saved}",
+                        "The new measurement could not be started. {why}{saved}"
+                    ),
+                )
+            }
         };
     }
 
@@ -682,25 +750,33 @@ impl<P: Read + Write + 'static> App<P> {
     /// that it should be unplugged now. Name, interval and start are shown
     /// with the readings.
     fn fetched(&self, c: &Config) -> Option<Notice> {
-        let unplug = "Bitte den Logger jetzt abziehen, damit sich seine Batterie nicht entlädt.";
+        let unplug = pick(
+            "Bitte den Logger jetzt abziehen, damit sich seine Batterie nicht entlädt.",
+            "Please unplug the logger now, so that its battery does not run down.",
+        );
         let n = c.samples_recorded().min(MAX_SAMPLES);
         if n == 0 {
-            return Notice::new(Tone::Info, format!("Auf dem Logger sind keine Messwerte.\n{unplug}"));
+            return Notice::new(
+                Tone::Info,
+                tr!("Auf dem Logger sind keine Messwerte.\n{unplug}", "There are no readings on the logger.\n{unplug}"),
+            );
         }
-        let got = format!(
-            "{} von {} Messwerten geholt und gespeichert.",
-            count(n.into()),
-            count(c.samples_configured().into())
+        let (got, of) = (count(n.into()), count(c.samples_configured().into()));
+        let got = tr!("{got} von {of} Messwerten geholt und gespeichert.", "{got} of {of} readings fetched and saved.");
+        let ended = pick(
+            "Die Messung ist damit beendet. Für weitere Messwerte bitte eine neue Messung starten.",
+            "This ends the measurement. For more readings, please start a new measurement.",
         );
-        let ended = "Die Messung ist damit beendet. Für weitere Messwerte bitte eine neue Messung starten.";
         let only_first = n == 1 && c.samples_configured() > 1;
         // a measurement takes its first reading when it starts; under 30 s a
         // unit took no further one (older versions of this program offered 2 to 10 s)
         if only_first && c.interval_secs() < 30 {
-            let why = format!(
-                "Mit einem Messtakt unter 30 Sekunden (hier {}) misst der Logger nur den ersten Wert. Bitte \
+            let how = every(c.interval_secs());
+            let why = tr!(
+                "Mit einem Messtakt unter 30 Sekunden (hier {how}) misst der Logger nur den ersten Wert. Bitte \
                  eine neue Messung mit mindestens 30 Sekunden starten.",
-                every(c.interval_secs())
+                "At an interval under 30 seconds (here {how}) the logger takes only the first reading. Please \
+                 start a new measurement with at least 30 seconds."
             );
             return Notice::new(Tone::Warning, format!("{got}\n{why}\n{unplug}"));
         }
@@ -708,8 +784,12 @@ impl<P: Read + Write + 'static> App<P> {
         // flat battery, it records nothing once unplugged (vendor manual: no LED)
         let running = c.start(&self.tz).map(|t| (Timestamp::now() - t).as_secs());
         if only_first && running.is_some_and(|secs| secs > (3 * c.interval_secs() as i64).max(120)) {
-            let why = "Seit dem Start kam kein Messwert dazu: Entweder wurde die Messung schon früher ausgelesen, \
-                       oder die Batterie ist leer.";
+            let why = pick(
+                "Seit dem Start kam kein Messwert dazu: Entweder wurde die Messung schon früher ausgelesen, \
+                 oder die Batterie ist leer.",
+                "No reading came in since the start: either the measurement was read before, or the battery is \
+                 flat.",
+            );
             return Notice::new(Tone::Warning, format!("{got}\n{why}\n{ended}\n{unplug}"));
         }
         if n < c.samples_configured() {
@@ -730,14 +810,14 @@ impl<P: Read + Write + 'static> App<P> {
         });
         ui.horizontal(|ui| {
             ui.add(egui::Image::new((icon.id(), Vec2::splat(32.0))));
-            ui.label(RichText::new("Datenlogger").size(22.0).family(semibold()));
+            ui.label(RichText::new(name()).size(22.0).family(semibold()));
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             let text = match (self.job.is_some(), self.plugged) {
-                (true, _) => "Logger wird gelesen",
-                (false, true) => "Logger angesteckt",
-                (false, false) => "Kein Logger angesteckt",
+                (true, _) => pick("Logger wird gelesen", "Reading the logger"),
+                (false, true) => pick("Logger angesteckt", "Logger plugged in"),
+                (false, false) => pick("Kein Logger angesteckt", "No logger plugged in"),
             };
             // like the logger's own green lamp
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -751,34 +831,50 @@ impl<P: Read + Write + 'static> App<P> {
         let full = Vec2::new(ui.available_width(), 44.0);
         if let Some(job) = &self.job {
             let (text, fraction) = match (job.task, job.progress) {
-                (Task::Fetch, Some((n, total))) => (
-                    format!("Messwerte werden geholt: {} von {}", count(n as u64), count(total as u64)),
-                    n as f32 / total as f32,
-                ),
-                (Task::Start, Some((n, total))) if n < total => (
-                    format!("Messwerte werden gesichert: {} von {}", count(n as u64), count(total as u64)),
-                    n as f32 / total as f32,
-                ),
-                (Task::Start, Some(_)) => ("Neue Messung wird eingerichtet …".into(), 1.0),
-                (_, None) => ("Verbindung zum Logger …".into(), 0.0),
+                (Task::Fetch, Some((n, total))) => {
+                    let (done, all) = (count(n as u64), count(total as u64));
+                    (
+                        tr!("Messwerte werden geholt: {done} von {all}", "Fetching readings: {done} of {all}"),
+                        n as f32 / total as f32,
+                    )
+                }
+                (Task::Start, Some((n, total))) if n < total => {
+                    let (done, all) = (count(n as u64), count(total as u64));
+                    (
+                        tr!("Messwerte werden gesichert: {done} von {all}", "Saving readings: {done} of {all}"),
+                        n as f32 / total as f32,
+                    )
+                }
+                (Task::Start, Some(_)) => {
+                    (tr!("Neue Messung wird eingerichtet …", "Setting up the new measurement …"), 1.0)
+                }
+                (_, None) => (tr!("Verbindung zum Logger …", "Connecting to the logger …"), 0.0),
             };
             ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).fill(p.primary));
             ui.label(text);
         } else {
             // without a time zone the times written and saved would be wrong
             let ready = self.plugged && !self.started && self.fatal.is_none();
-            if ui.add_enabled(ready, primary(p, "Messwerte holen", ready).min_size(full)).clicked() {
+            if ui.add_enabled(ready, primary(p, fetch_label(), ready).min_size(full)).clicked() {
                 self.start_job(ui.ctx(), Task::Fetch, None);
             }
-            if ui.add_enabled(ready, Button::new("Neue Messung starten …").min_size(full)).clicked() {
+            if ui.add_enabled(ready, Button::new(start_label()).min_size(full)).clicked() {
                 self.form = Some(Form::new(self.last_config.as_ref()));
             }
             small(
                 ui,
                 match (self.plugged, self.started) {
-                    (true, true) => "Bis zum Abziehen gesperrt, damit die neue Messung nicht aus Versehen endet.",
-                    (true, false) => "Das Auslesen beendet die laufende Messung.",
-                    (false, _) => "Zum Auslesen oder Starten den Logger in einen USB-Anschluss stecken.",
+                    (true, true) => pick(
+                        "Bis zum Abziehen gesperrt, damit die neue Messung nicht aus Versehen endet.",
+                        "Locked until unplugged, so that the new measurement does not end by mistake.",
+                    ),
+                    (true, false) => {
+                        pick("Das Auslesen beendet die laufende Messung.", "Reading ends the running measurement.")
+                    }
+                    (false, _) => pick(
+                        "Zum Auslesen oder Starten den Logger in einen USB-Anschluss stecken.",
+                        "To read or start, plug the logger into a USB port.",
+                    ),
                 },
                 p.muted,
             );
@@ -789,12 +885,17 @@ impl<P: Read + Write + 'static> App<P> {
         ui.add_space(16.0);
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            if ui.button("Ordner öffnen").on_hover_text(self.dir.display().to_string()).clicked() {
+            if ui.button(pick("Ordner öffnen", "Open folder")).on_hover_text(self.dir.display().to_string()).clicked()
+            {
                 let opened = std::fs::create_dir_all(&self.dir).and_then(|()| platform::open_folder(&self.dir));
                 if let Err(e) = opened {
+                    let dir = self.dir.display();
                     self.page_notice = Notice::new(
                         Tone::Error,
-                        format!("Der Ordner {} ließ sich nicht öffnen ({e}).", self.dir.display()),
+                        tr!(
+                            "Der Ordner {dir} ließ sich nicht öffnen ({e}).",
+                            "The folder {dir} could not be opened ({e})."
+                        ),
                     );
                 }
             }
@@ -804,16 +905,21 @@ impl<P: Read + Write + 'static> App<P> {
                 if let Some(file) = &self.theme_file
                     && let Err(e) = save_theme(file, choice)
                 {
-                    self.page_notice =
-                        Notice::new(Tone::Error, format!("Die Darstellung ließ sich nicht speichern ({e})."));
+                    self.page_notice = Notice::new(
+                        Tone::Error,
+                        tr!(
+                            "Die Darstellung ließ sich nicht speichern ({e}).",
+                            "The appearance could not be saved ({e})."
+                        ),
+                    );
                 }
             }
-            small(ui, "Darstellung", p.muted);
+            small(ui, pick("Darstellung", "Appearance"), p.muted);
             ui.add_space(6.0);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new("Gespeicherte Messungen").family(semibold()));
+                ui.label(RichText::new(pick("Gespeicherte Messungen", "Saved measurements")).family(semibold()));
                 if self.measurements.is_empty() {
-                    ui.label(RichText::new("Noch keine").color(p.muted));
+                    ui.label(RichText::new(pick("Noch keine", "None yet")).color(p.muted));
                 }
                 let shown = self.chart.as_ref().map(|c| c.measurement.path.clone());
                 let mut picked = None;
@@ -825,7 +931,11 @@ impl<P: Read + Write + 'static> App<P> {
                         let last = local(m.readings[m.readings.len() - 1].time, &self.tz);
                         let n = m.readings.len() as u64;
                         let range = days(&first, &last);
-                        let sub = format!("{range} · {} {}", count(n), if n == 1 { "Wert" } else { "Werte" });
+                        let values = match n {
+                            1 => pick("Wert", "reading"),
+                            _ => pick("Werte", "readings"),
+                        };
+                        let sub = format!("{range} · {} {values}", count(n));
                         if list_item(ui, &m.title(), &sub, shown.as_ref() == Some(&m.path)).clicked() {
                             picked = Some(i);
                         }
@@ -850,8 +960,19 @@ impl<P: Read + Write + 'static> App<P> {
         let Some(chart) = &mut self.chart else {
             ui.add_space(ui.available_height() / 3.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Noch keine Messungen gespeichert").size(24.0).family(semibold()));
-                ui.label(RichText::new("Logger anstecken und auf „Messwerte holen“ klicken.").color(p.muted));
+                ui.label(
+                    RichText::new(pick("Noch keine Messungen gespeichert", "No measurements saved yet"))
+                        .size(24.0)
+                        .family(semibold()),
+                );
+                let fetch = fetch_label();
+                ui.label(
+                    RichText::new(tr!(
+                        "Logger anstecken und auf „{fetch}“ klicken.",
+                        "Plug in the logger and click “{fetch}”."
+                    ))
+                    .color(p.muted),
+                );
             });
             return;
         };
@@ -866,7 +987,7 @@ impl<P: Read + Write + 'static> App<P> {
         let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, p.text).size().x;
         let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
         let wanted = width(&title, FontId::new(28.0, semibold()))
-            + ACTIONS.iter().map(|(label, _)| width(label, FontId::proportional(BODY)) + pad).sum::<f32>();
+            + action_texts().iter().map(|(label, _)| width(label, FontId::proportional(BODY)) + pad).sum::<f32>();
         let beside = wanted + 24.0 <= ui.available_width();
         let rect = ui
             .scope(|ui| {
@@ -876,15 +997,15 @@ impl<P: Read + Write + 'static> App<P> {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| action = actions(ui, true));
                     }
                 });
+                let (from, to) = (day_time(&local(first, &self.tz)), day_time(&local(last, &self.tz)));
+                let values = match n {
+                    1 => pick("Messwert", "reading"),
+                    _ => pick("Messwerte", "readings"),
+                };
+                let values = format!("{} {values}", count(n));
                 ui.label(
-                    RichText::new(format!(
-                        "{} bis {}{interval} · {} {}",
-                        day_time(&local(first, &self.tz)),
-                        day_time(&local(last, &self.tz)),
-                        count(n),
-                        if n == 1 { "Messwert" } else { "Messwerte" }
-                    ))
-                    .color(p.muted),
+                    RichText::new(tr!("{from} bis {to}{interval} · {values}", "{from} to {to}{interval} · {values}"))
+                        .color(p.muted),
                 );
                 if buttons && !beside {
                     ui.horizontal_wrapped(|ui| action = actions(ui, false));
@@ -899,15 +1020,16 @@ impl<P: Read + Write + 'static> App<P> {
             .rect;
         self.picture_rect = rect.expand(12.0);
         match action {
-            Some("Ganze Messung zeigen") => self.reset_view = true,
-            Some("Als Bild speichern") => self.picture = Picture::Wanted,
-            Some(_) => {
+            Some(Action::Whole) => self.reset_view = true,
+            Some(Action::Picture) => self.picture = Picture::Wanted,
+            Some(Action::Table) => {
                 if let Err(e) = platform::open_in_calc(&path, "--infilter=CSV:44,34,76,1,,1033") {
+                    let path = path.display();
                     self.page_notice = Notice::new(
                         Tone::Error,
-                        format!(
-                            "LibreOffice ließ sich nicht starten ({e}). Die Messwerte liegen in {}.",
-                            path.display()
+                        tr!(
+                            "LibreOffice ließ sich nicht starten ({e}). Die Messwerte liegen in {path}.",
+                            "LibreOffice could not be started ({e}). The readings are in {path}."
                         ),
                     );
                 }
@@ -951,7 +1073,7 @@ impl<P: Read + Write + 'static> App<P> {
         });
     }
 
-    /// "Neue Messung starten": choices, then the logger is saved and written.
+    /// "New measurement": choices, then the logger is saved and written.
     fn dialog(&mut self, ctx: &egui::Context) {
         let Some(form) = &mut self.form else {
             return;
@@ -962,7 +1084,11 @@ impl<P: Read + Write + 'static> App<P> {
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(28)))
             .show(ctx, |ui| {
                 ui.set_width(600.0);
-                ui.label(RichText::new("Neue Messung starten").size(24.0).family(semibold()));
+                ui.label(
+                    RichText::new(pick("Neue Messung starten", "Start a new measurement"))
+                        .size(24.0)
+                        .family(semibold()),
+                );
                 ui.add_space(8.0);
                 let setup = form.setup();
                 let p = palette(ui.ctx());
@@ -971,7 +1097,7 @@ impl<P: Read + Write + 'static> App<P> {
                     ui.vertical(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut form.name)
-                                .hint_text("Raum eingeben, z. B. Keller")
+                                .hint_text(pick("Raum eingeben, z. B. Keller", "Enter the room, e.g. Cellar"))
                                 .desired_width(320.0),
                         )
                         .labelled_by(label.id);
@@ -979,7 +1105,10 @@ impl<P: Read + Write + 'static> App<P> {
                             Ok(name) if name != form.name.trim() => {
                                 small(
                                     ui,
-                                    format!("Gespeichert wird „{name}“: Der Logger kennt keine Umlaute."),
+                                    tr!(
+                                        "Gespeichert wird „{name}“: Der Logger kennt keine Umlaute.",
+                                        "Saved as “{name}”: the logger knows no umlauts."
+                                    ),
                                     p.muted,
                                 );
                             }
@@ -989,7 +1118,7 @@ impl<P: Read + Write + 'static> App<P> {
                     });
                     ui.end_row();
 
-                    let label = form_label(ui, "Messtakt");
+                    let label = form_label(ui, pick("Messtakt", "Interval"));
                     ui.vertical(|ui| {
                         ComboBox::from_id_salt("interval")
                             .selected_text(every(form.interval))
@@ -1002,17 +1131,18 @@ impl<P: Read + Write + 'static> App<P> {
                             .labelled_by(label.id);
                         let lasts = MAX_SAMPLES as i64 * form.interval as i64;
                         let until = if form.button {
-                            " ab dem Knopfdruck".into()
+                            tr!(" ab dem Knopfdruck", " from the press of the button")
                         } else {
                             let end = Timestamp::now().checked_add(jiff::SignedDuration::from_secs(lasts)).ok();
-                            end.map(|t| format!(", bis etwa {}", day(&local(t, &self.tz)))).unwrap_or_default()
+                            let end = end.map(|t| day(&local(t, &self.tz)));
+                            end.map(|end| tr!(", bis etwa {end}", ", until about {end}")).unwrap_or_default()
                         };
+                        let (n, time) = (count(MAX_SAMPLES.into()), duration(lasts));
                         small(
                             ui,
-                            format!(
-                                "Der Speicher reicht für {} Messwerte: {}{until}.",
-                                count(MAX_SAMPLES.into()),
-                                duration(lasts)
+                            tr!(
+                                "Der Speicher reicht für {n} Messwerte: {time}{until}.",
+                                "The memory holds {n} readings: {time}{until}."
                             ),
                             p.muted,
                         );
@@ -1021,32 +1151,50 @@ impl<P: Read + Write + 'static> App<P> {
 
                     form_label(ui, "Start");
                     ui.vertical(|ui| {
-                        ui.radio_value(&mut form.button, false, "Sofort");
-                        ui.radio_value(&mut form.button, true, "Wenn der Knopf am Logger gedrückt wird");
+                        ui.radio_value(&mut form.button, false, pick("Sofort", "At once"));
+                        ui.radio_value(
+                            &mut form.button,
+                            true,
+                            pick("Wenn der Knopf am Logger gedrückt wird", "When the logger's button is pressed"),
+                        );
                     });
                     ui.end_row();
 
                     form_label(ui, "Alarm");
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut form.alarm, "Alarm-Lämpchen blinkt außerhalb dieser Grenzen");
+                        ui.checkbox(
+                            &mut form.alarm,
+                            pick(
+                                "Alarm-Lämpchen blinkt außerhalb dieser Grenzen",
+                                "Alarm light flashes outside these limits",
+                            ),
+                        );
                         ui.add_enabled_ui(form.alarm, |ui| {
                             let (t, h) = (&mut form.temp, &mut form.humidity);
-                            limits(ui, "Temperatur", &mut t.0, &mut t.1, -40..=70, "°C");
-                            limits(ui, "Luftfeuchte", &mut h.0, &mut h.1, 0..=100, "%");
+                            limits(ui, pick("Temperatur", "Temperature"), &mut t.0, &mut t.1, -40..=70, "°C");
+                            limits(ui, pick("Luftfeuchte", "Humidity"), &mut h.0, &mut h.1, 0..=100, "%");
                         });
                     });
                     ui.end_row();
                 });
                 ui.add_space(8.0);
-                small(ui, "Vorher werden die Messwerte auf dem Logger gesichert, danach gelöscht.", p.muted);
+                small(
+                    ui,
+                    pick(
+                        "Vorher werden die Messwerte auf dem Logger gesichert, danach gelöscht.",
+                        "First the readings on the logger are saved, then erased.",
+                    ),
+                    p.muted,
+                );
                 ui.add_space(8.0);
                 // one row, right-aligned: on its own the layout would take all the height left
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add_enabled(setup.is_ok(), primary(p, "Messung starten", setup.is_ok())).clicked() {
+                        let go = pick("Messung starten", "Start measurement");
+                        if ui.add_enabled(setup.is_ok(), primary(p, go, setup.is_ok())).clicked() {
                             start = setup.ok();
                         }
-                        if ui.button("Abbrechen").clicked() {
+                        if ui.button(pick("Abbrechen", "Cancel")).clicked() {
                             cancel = true;
                         }
                     })
@@ -1068,7 +1216,7 @@ impl<P: Read + Write + 'static> eframe::App for App<P> {
     }
 
     /// The desktop's light or dark style as `platform::watch_style` reports it,
-    /// where winit reports none; egui follows it while the choice is "Automatisch".
+    /// where winit reports none; egui follows it while the choice is "Automatisch" ("Automatic").
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if let Some(Some(theme)) = ctx.data(|d| d.get_temp::<Option<Theme>>(Id::unique(DESKTOP_STYLE))) {
             raw_input.system_theme = Some(theme);
@@ -1086,23 +1234,55 @@ fn form_label(ui: &mut Ui, text: &str) -> egui::Response {
     .inner
 }
 
-/// What can be done with the measurement shown, with a hint each.
-const ACTIONS: [(&str, &str); 3] = [
-    ("Ganze Messung zeigen", "Auch per Doppelklick ins Diagramm"),
-    ("Als Bild speichern", "Die Diagramme als PNG-Bild neben die Messwerte legen"),
-    ("In LibreOffice öffnen", "Die Messwerte als Tabelle öffnen"),
-];
+fn fetch_label() -> &'static str {
+    pick("Messwerte holen", "Fetch readings")
+}
+
+fn start_label() -> &'static str {
+    pick("Neue Messung starten …", "New measurement …")
+}
+
+/// What can be done with the measurement shown.
+#[derive(Clone, Copy)]
+enum Action {
+    Whole,
+    Picture,
+    Table,
+}
+
+const ACTIONS: [Action; 3] = [Action::Whole, Action::Picture, Action::Table];
+
+/// The labels of `ACTIONS`, with a hint each.
+fn action_texts() -> [(&'static str, &'static str); 3] {
+    [
+        (
+            pick("Ganze Messung zeigen", "Show whole measurement"),
+            pick("Auch per Doppelklick ins Diagramm", "Also by a double click into the chart"),
+        ),
+        (
+            pick("Als Bild speichern", "Save as picture"),
+            pick(
+                "Die Diagramme als PNG-Bild neben die Messwerte legen",
+                "Put the charts as a PNG picture next to the readings",
+            ),
+        ),
+        (
+            pick("In LibreOffice öffnen", "Open in LibreOffice"),
+            pick("Die Messwerte als Tabelle öffnen", "Open the readings as a spreadsheet"),
+        ),
+    ]
+}
 
 /// The buttons of `ACTIONS`, in reverse for a right-to-left row; the one clicked.
-fn actions(ui: &mut Ui, reverse: bool) -> Option<&'static str> {
+fn actions(ui: &mut Ui, reverse: bool) -> Option<Action> {
     let mut clicked = None;
-    let mut order: Vec<_> = ACTIONS.iter().collect();
+    let mut order: Vec<_> = ACTIONS.into_iter().zip(action_texts()).collect();
     if reverse {
         order.reverse();
     }
-    for (label, hint) in order {
-        if ui.button(*label).on_hover_text(*hint).clicked() {
-            clicked = Some(*label);
+    for (action, (label, hint)) in order {
+        if ui.button(label).on_hover_text(hint).clicked() {
+            clicked = Some(action);
         }
     }
     clicked
@@ -1122,14 +1302,14 @@ fn primary<'a>(p: &Palette, text: &'a str, enabled: bool) -> Button<'a> {
 fn limits(ui: &mut Ui, what: &str, lo: &mut i32, hi: &mut i32, range: std::ops::RangeInclusive<i32>, unit: &str) {
     ui.horizontal(|ui| {
         ui.add_sized([110.0, 20.0], egui::Label::new(what));
-        ui.label("von");
+        ui.label(pick("von", "from"));
         let max = *hi;
         ui.add(egui::DragValue::new(lo).range(*range.start()..=max).suffix(format!(" {unit}")))
-            .on_hover_text(format!("{what}: untere Grenze"));
-        ui.label("bis");
+            .on_hover_text(tr!("{what}: untere Grenze", "{what}: lower limit"));
+        ui.label(pick("bis", "to"));
         let min = *lo;
         ui.add(egui::DragValue::new(hi).range(min..=*range.end()).suffix(format!(" {unit}")))
-            .on_hover_text(format!("{what}: obere Grenze"));
+            .on_hover_text(tr!("{what}: obere Grenze", "{what}: upper limit"));
     });
 }
 
@@ -1185,9 +1365,13 @@ fn theme_switch(ui: &mut Ui) -> Option<ThemePreference> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (choice, label, hint) in [
-                (ThemePreference::System, "Automatisch", "Hell oder dunkel, wie im System eingestellt"),
-                (ThemePreference::Light, "Hell", "Immer hell"),
-                (ThemePreference::Dark, "Dunkel", "Immer dunkel"),
+                (
+                    ThemePreference::System,
+                    pick("Automatisch", "Automatic"),
+                    pick("Hell oder dunkel, wie im System eingestellt", "Light or dark, as set in the system"),
+                ),
+                (ThemePreference::Light, pick("Hell", "Light"), pick("Immer hell", "Always light")),
+                (ThemePreference::Dark, pick("Dunkel", "Dark"), pick("Immer dunkel", "Always dark")),
             ] {
                 let selected = choice == current;
                 let text = ui.painter().layout_no_wrap(label.into(), FontId::proportional(BODY), p.text);
@@ -1621,7 +1805,8 @@ mod tests {
         let key = rig.harness.get_by_label(key).rect();
         ["Tiefstwert", "Mittelwert", "Höchstwert", "über 70 %", "über 80 %"]
             .into_iter()
-            .flat_map(|figure| rig.harness.get_all_by_label_contains(figure))
+            .chain(["Lowest", "Average", "Highest", "above 70 %", "above 80 %"])
+            .flat_map(|figure| rig.harness.query_all_by_label_contains(figure))
             .any(|figure| figure.rect().intersects(key))
     }
 
@@ -1676,6 +1861,35 @@ mod tests {
         assert!(rig.harness.query_by_label_contains("Feuchte kam meist").is_none());
         // the hours are counted all the same
         rig.harness.get_by_label("über 70 %\n10 Stunden");
+    }
+
+    #[test]
+    fn the_window_speaks_english_on_other_systems() {
+        lang::set_english(true);
+        let mut rig = rig(holding(&[(230, 450), (-5, 1000)]), "english");
+        rig.harness.get_by_label("Data Logger");
+        rig.harness.get_by_label("Logger plugged in");
+        rig.click("Fetch readings");
+        rig.finish();
+        let notice = rig.notice();
+        assert!(notice.contains("2 of 16,000 readings fetched and saved.\nThis ends the measurement."), "{notice}");
+        rig.harness.get_by_label("Tue 5 Mar 2024, 9:15 to Tue 5 Mar 2024, 9:16 · every minute · 2 readings");
+        rig.click("New measurement …");
+        rig.harness.get_by_role_and_label(Role::ComboBox, "Interval").click();
+        rig.harness.run_ok();
+        rig.click("every 10 minutes");
+        rig.harness.get_by_label_contains("The memory holds 16,000 readings: 111 days from the press of the button.");
+        rig.click("Cancel");
+        // ten days at half an hour: marks, damp hours and advice
+        daily(&mut rig, 10, 1800);
+        rig.click("Wohnzimmer");
+        rig.harness.get_by_label("aired?");
+        rig.harness.get_by_label("moisture came in");
+        rig.harness.get_by_label("above 70 %\n5 hours");
+        rig.harness.get_by_label("above 80 %\nnever");
+        rig.harness.get_by_label_contains("Moisture came in mostly around 18:00");
+        assert!(!overlaps_figures(&rig, "moisture came in"));
+        assert!(rig.fake.get().received.len() == 2, "read once, nothing written");
     }
 
     /// The contrast ratio of two colours as WCAG defines it.

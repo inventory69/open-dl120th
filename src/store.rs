@@ -127,7 +127,7 @@ pub fn save_csv(dir: &Path, name: &str, start: Timestamp, tz: &TimeZone, csv: &s
     // the control characters a garbled record can hold
     let name = name.replace(|c: char| c.is_control() || "/\\:*?\"<>|".contains(c), "-");
     let name = match name.trim_start_matches('.').trim() {
-        "" => "Messung",
+        "" => crate::lang::pick("Messung", "Measurement"),
         name => name,
     };
     let stem = format!("{name} {}", start.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d %H.%M"));
@@ -164,11 +164,17 @@ pub fn save_new(dir: &Path, stem: &str, ext: &str, contents: &[u8]) -> io::Resul
     }
 }
 
-/// `Datenlogger` in the user's documents folder, in the home folder if the
-/// desktop names none.
+/// `Datenlogger` (in English `Data Logger`) in the user's documents folder,
+/// in the home folder if the desktop names none. Where the other one exists,
+/// that one: the measurements stay where they are when the language changes.
 pub fn data_dir() -> PathBuf {
     let documents = platform::documents_dir().filter(|dir| dir.is_absolute());
-    documents.or_else(std::env::home_dir).unwrap_or_default().join("Datenlogger")
+    folder_in(&documents.or_else(std::env::home_dir).unwrap_or_default())
+}
+
+fn folder_in(base: &Path) -> PathBuf {
+    let names = if crate::lang::english() { ["Data Logger", "Datenlogger"] } else { ["Datenlogger", "Data Logger"] };
+    names.iter().map(|name| base.join(name)).find(|dir| dir.is_dir()).unwrap_or_else(|| base.join(names[0]))
 }
 
 #[cfg(test)]
@@ -273,6 +279,17 @@ pub(crate) mod tests {
         let folder = dir.0.join("file").join("sub");
         let err = save_new(&folder, "x", "csv", b"").unwrap_err();
         assert!(err.to_string().contains(folder.to_str().unwrap()), "{err}");
+    }
+
+    #[test]
+    fn the_folder_is_named_in_the_language_unless_one_exists() {
+        let dir = Scratch::new("folder");
+        assert_eq!(folder_in(&dir.0), dir.0.join("Datenlogger"));
+        crate::lang::set_english(true);
+        assert_eq!(folder_in(&dir.0), dir.0.join("Data Logger"));
+        // the measurements stay where they are when the language changes
+        fs::create_dir_all(dir.0.join("Datenlogger")).unwrap();
+        assert_eq!(folder_in(&dir.0), dir.0.join("Datenlogger"));
     }
 
     #[test]

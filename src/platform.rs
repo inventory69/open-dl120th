@@ -28,6 +28,20 @@ mod imp {
         xdg.or_else(|| std::env::home_dir().map(|home| home.join(".config")))
     }
 
+    /// Whether the desktop speaks German.
+    pub fn german() -> bool {
+        german_in(|name| std::env::var(name).ok())
+    }
+
+    /// The first language the desktop asks for (`LANGUAGE`, a list), else the
+    /// locale of messages, as gettext reads them.
+    fn german_in(var: impl Fn(&str) -> Option<String>) -> bool {
+        ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .find_map(|name| var(name).filter(|value| !value.is_empty()))
+            .is_some_and(|value| value.starts_with("de"))
+    }
+
     /// The font KDE uses, in its regular or semibold weight.
     pub fn font_file(semibold: bool) -> Option<PathBuf> {
         let style = if semibold { "Noto Sans:style=SemiBold" } else { "Noto Sans:style=Regular" };
@@ -103,6 +117,21 @@ mod imp {
             assert_eq!(style(OwnedValue::from(7u32)), None);
             assert_eq!(style(OwnedValue::from(true)), None);
         }
+
+        #[test]
+        fn german_is_read_like_gettext_does() {
+            let with = |vars: &[(&str, &str)]| {
+                german_in(|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()))
+            };
+            assert!(with(&[("LANG", "de_DE.UTF-8")]));
+            assert!(with(&[("LANG", "de_AT.UTF-8")]));
+            assert!(!with(&[("LANG", "en_US.UTF-8")]));
+            assert!(!with(&[]), "nothing set: English");
+            // KDE's language setting comes first, and an empty one counts as unset
+            assert!(!with(&[("LANGUAGE", "en_GB:de"), ("LANG", "de_DE.UTF-8")]));
+            assert!(with(&[("LANGUAGE", ""), ("LC_MESSAGES", "de_CH.UTF-8"), ("LANG", "en_US.UTF-8")]));
+            assert!(!with(&[("LC_ALL", "C"), ("LANG", "de_DE.UTF-8")]));
+        }
     }
 }
 
@@ -118,7 +147,9 @@ mod imp {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_ListW,
     };
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::System::SystemServices::LANG_GERMAN;
     use windows_sys::Win32::UI::Shell::{
         FOLDERID_Documents, FOLDERID_RoamingAppData, SHGetKnownFolderPath, ShellExecuteW,
     };
@@ -166,6 +197,13 @@ mod imp {
         }
     }
 
+    /// Whether Windows speaks German, in any country.
+    pub fn german() -> bool {
+        // SAFETY: takes nothing and only returns a number.
+        let id = unsafe { GetUserDefaultUILanguage() };
+        u32::from(id) & 0x3ff == LANG_GERMAN
+    }
+
     /// The font Windows uses, in its regular or semibold weight.
     pub fn font_file(semibold: bool) -> Option<PathBuf> {
         let file = if semibold { r"Fonts\seguisb.ttf" } else { r"Fonts\segoeui.ttf" };
@@ -202,7 +240,7 @@ mod imp {
     /// The window could not be opened: say so in a message box, because the
     /// program started from the menu has no error output.
     pub fn show_error(text: &str) {
-        let (text, title) = (wide(text), wide("Datenlogger"));
+        let (text, title) = (wide(text), wide(crate::lang::pick("Datenlogger", "Data Logger")));
         // SAFETY: both strings are NUL-terminated and outlive the call.
         unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
     }

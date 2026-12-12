@@ -8,7 +8,7 @@ Source0:        %{name}-%{version}.tar.gz
 Source1:        vendor.tar.zst
 BuildRequires:  cargo-packaging
 BuildRequires:  zstd
-# the window works without them, with a plainer font, ~/Datenlogger instead of
+# the window works without them, with a plainer font, a folder in the home instead of
 # the documents folder, and without "open in LibreOffice"
 Recommends:     fontconfig
 Recommends:     libreoffice-calc

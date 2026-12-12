@@ -13,7 +13,7 @@ ManifestDPIAware true
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\dl120th"
 
-Name "Datenlogger"
+Name "$(NAME)"
 OutFile "${FILES}\dl120th-${VERSION}-setup.exe"
 InstallDir "$PROGRAMFILES64\dl120th"
 BrandingText "dl120th ${VERSION}"
@@ -21,20 +21,37 @@ BrandingText "dl120th ${VERSION}"
 !define MUI_ICON "${FILES}\dl120th.ico"
 !define MUI_UNICON "${FILES}\dl120th.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${FILES}\setup.bmp"
-!define MUI_FINISHPAGE_TITLE "Der Datenlogger ist eingerichtet"
-!define MUI_FINISHPAGE_TEXT "Das Programm steht im Startmenü unter „Datenlogger“. Der Logger kann an jeden USB-Anschluss gesteckt werden."
+!define MUI_FINISHPAGE_TITLE "$(DONE_TITLE)"
+!define MUI_FINISHPAGE_TEXT "$(DONE_TEXT)"
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Datenlogger jetzt öffnen"
+!define MUI_FINISHPAGE_RUN_TEXT "$(RUN_TEXT)"
 !define MUI_FINISHPAGE_RUN_FUNCTION openWindow
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+; Windows picks its own language, English where that is not German
+!insertmacro MUI_LANGUAGE English
 !insertmacro MUI_LANGUAGE German
+
+LangString NAME ${LANG_ENGLISH} "Data Logger"
+LangString NAME ${LANG_GERMAN} "Datenlogger"
+LangString DONE_TITLE ${LANG_ENGLISH} "Data Logger is set up"
+LangString DONE_TITLE ${LANG_GERMAN} "Der Datenlogger ist eingerichtet"
+LangString DONE_TEXT ${LANG_ENGLISH} "The program is in the start menu as “Data Logger”. The logger can be plugged into any USB port."
+LangString DONE_TEXT ${LANG_GERMAN} "Das Programm steht im Startmenü unter „Datenlogger“. Der Logger kann an jeden USB-Anschluss gesteckt werden."
+LangString RUN_TEXT ${LANG_ENGLISH} "Open Data Logger now"
+LangString RUN_TEXT ${LANG_GERMAN} "Datenlogger jetzt öffnen"
+LangString NEEDS_64_BIT ${LANG_ENGLISH} "The program needs a 64-bit Windows."
+LangString NEEDS_64_BIT ${LANG_GERMAN} "Das Programm braucht ein 64-Bit-Windows."
+LangString DRIVER ${LANG_ENGLISH} "Setting up the driver for the logger …"
+LangString DRIVER ${LANG_GERMAN} "Treiber für den Logger wird eingerichtet …"
+LangString NO_DRIVER ${LANG_ENGLISH} "The driver for the logger could not be set up. Saved measurements can be looked at, but the logger cannot be read. The reason is under “Show details”."
+LangString NO_DRIVER ${LANG_GERMAN} "Der Treiber für den Logger ließ sich nicht einrichten. Gespeicherte Messungen lassen sich ansehen, der Logger aber nicht auslesen. Der Grund steht unter „Details“."
 
 ; through the Explorer, so that it runs without the administrator rights of the setup
 Function openWindow
-    Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\Datenlogger.lnk"'
+    Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\$(NAME).lnk"'
 FunctionEnd
 
 ; $0 is "0" if it worked. The setup is a 32-bit program, Sysnative leads it to
@@ -46,7 +63,7 @@ FunctionEnd
 
 Function .onInit
     ${IfNot} ${RunningX64}
-        MessageBox MB_ICONSTOP "Das Programm braucht ein 64-Bit-Windows."
+        MessageBox MB_ICONSTOP "$(NEEDS_64_BIT)"
         Abort
     ${EndIf}
     SetShellVarContext all
@@ -65,9 +82,9 @@ Section
     File "${FILES}\dl120th.inf"
     File "${FILES}\driver.ps1"
     WriteUninstaller "$INSTDIR\uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\Datenlogger.lnk" "$INSTDIR\Datenlogger.exe"
+    CreateShortcut "$SMPROGRAMS\$(NAME).lnk" "$INSTDIR\Datenlogger.exe"
 
-    WriteRegStr HKLM "${UNINSTALL}" DisplayName "Datenlogger"
+    WriteRegStr HKLM "${UNINSTALL}" DisplayName "$(NAME)"
     WriteRegStr HKLM "${UNINSTALL}" DisplayVersion "${VERSION}"
     WriteRegStr HKLM "${UNINSTALL}" DisplayIcon "$INSTDIR\Datenlogger.exe"
     WriteRegStr HKLM "${UNINSTALL}" InstallLocation "$INSTDIR"
@@ -75,19 +92,21 @@ Section
     WriteRegDWORD HKLM "${UNINSTALL}" NoModify 1
     WriteRegDWORD HKLM "${UNINSTALL}" NoRepair 1
 
-    DetailPrint "Treiber für den Logger wird eingerichtet …"
+    DetailPrint "$(DRIVER)"
     !insertmacro driver ""
     ${If} $0 != 0
         SetDetailsView show
         SetErrorLevel 1
-        MessageBox MB_ICONEXCLAMATION "Der Treiber für den Logger ließ sich nicht einrichten. Gespeicherte Messungen lassen sich ansehen, der Logger aber nicht auslesen. Der Grund steht unter „Details“." /SD IDOK
+        MessageBox MB_ICONEXCLAMATION "$(NO_DRIVER)" /SD IDOK
     ${EndIf}
 SectionEnd
 
 ; the measurements in the documents folder stay
 Section Uninstall
     !insertmacro driver "-Remove"
+    ; installed in either language
     Delete "$SMPROGRAMS\Datenlogger.lnk"
+    Delete "$SMPROGRAMS\Data Logger.lnk"
     Delete "$INSTDIR\Datenlogger.exe"
     Delete "$INSTDIR\dl120th.exe"
     Delete "$INSTDIR\dl120th.inf"

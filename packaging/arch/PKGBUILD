@@ -8,7 +8,7 @@ arch=(x86_64)
 license=('MIT OR Apache-2.0')
 depends=(gcc-libs glibc)
 makedepends=(cargo git)
-# the window works without them, with a plainer font, ~/Datenlogger instead of
+# the window works without them, with a plainer font, a folder in the home instead of
 # the documents folder, and without "open in LibreOffice"
 optdepends=(
     'fontconfig: the Noto Sans font'
