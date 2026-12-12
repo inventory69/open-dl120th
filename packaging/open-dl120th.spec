@@ -1,6 +1,6 @@
 # Built by packaging/rpm.sh, which also makes the two sources.
 Name:           open-dl120th
-Version:        0.3.0
+Version:        0.4.0
 Release:        0
 Summary:        Read and start the Voltcraft DL-120TH temperature and humidity logger
 License:        MIT OR Apache-2.0
