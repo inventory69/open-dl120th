@@ -7,12 +7,8 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ToSpan, ZonedDateTime};
 
+use crate::gui::{Palette, semibold};
 use crate::store::Measurement;
-
-pub const TEMP_COLOR: Color32 = Color32::from_rgb(0xd3, 0x54, 0x00);
-pub const HUMIDITY_COLOR: Color32 = Color32::from_rgb(0x29, 0x80, 0xb9);
-pub const CARD_STROKE: Color32 = Color32::from_rgb(0xd0, 0xd3, 0xd6);
-const GRID_COLOR: Color32 = Color32::from_rgb(0xaa, 0xb0, 0xb6);
 
 const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const MONTHS: [&str; 12] =
@@ -287,7 +283,7 @@ fn stats(points: &[PlotPoint]) -> Option<(f64, f64, f64)> {
 struct Series {
     name: &'static str,
     unit: &'static str,
-    color: Color32,
+    color: fn(&Palette) -> Color32,
     points: Vec<PlotPoint>,
 }
 
@@ -306,8 +302,8 @@ impl Chart {
         };
         let unit = if measurement.fahrenheit { "°F" } else { "°C" };
         let series = [
-            Series { name: "Temperatur", unit, color: TEMP_COLOR, points: points(|r| r.temp) },
-            Series { name: "Luftfeuchte", unit: "%", color: HUMIDITY_COLOR, points: points(|r| r.humidity) },
+            Series { name: "Temperatur", unit, color: |p| p.temperature, points: points(|r| r.temp) },
+            Series { name: "Luftfeuchte", unit: "%", color: |p| p.humidity, points: points(|r| r.humidity) },
         ];
         Self { measurement, series, view: None }
     }
@@ -318,9 +314,9 @@ impl Chart {
         (r.len() > 1).then(|| (r[1].time - r[0].time).as_secs())
     }
 
-    /// The two charts in the space that is left in `ui`; `reset` shows the
-    /// whole measurement again.
-    pub fn show(&mut self, ui: &mut Ui, tz: &TimeZone, reset: bool) {
+    /// The two charts in the space that is left in `ui`, one above the other
+    /// with a line between; `reset` shows the whole measurement again.
+    pub fn show(&mut self, ui: &mut Ui, tz: &TimeZone, reset: bool, p: &Palette) {
         let first = self.series[0].points[0].x;
         let last = self.series[0].points[self.series[0].points.len() - 1].x;
         // zoomed in all the way: ten readings, at least a minute
@@ -328,23 +324,35 @@ impl Chart {
         let fresh = reset || self.view.is_none();
         let view = if fresh { (first, last) } else { self.view.unwrap_or((first, last)) };
         let link = Id::unique(("chart", &self.measurement.path));
-        let gap = ui.spacing().item_spacing.y;
-        let height = ((ui.available_height() - gap) / 2.0).max(150.0);
+        const GAP: f32 = 32.0;
+        let height = ((ui.available_height() - GAP) / 2.0).max(150.0);
         let readings = &self.measurement.readings;
         let unit = self.series[0].unit;
         let mut shown = view;
         for (i, series) in self.series.iter().enumerate() {
             let bottom = i == 1;
-            card().show(ui, |ui| {
-                ui.set_height(height - 26.0);
+            let color = (series.color)(p);
+            if bottom {
+                // the line between the two, in the middle of the gap
+                let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), GAP), egui::Sense::hover());
+                ui.painter().hline(line.x_range(), line.center().y, (1.0, p.rule));
+            }
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+                ui.set_height(height);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(series.name).color(series.color).size(20.0));
+                    ui.label(RichText::new(series.name).color(color).size(20.0).family(semibold()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some((lo, hi, mean)) = stats(visible(&series.points, view)) {
+                            ui.spacing_mut().item_spacing.x = 32.0;
                             for (label, v) in [("Höchstwert", hi), ("Mittelwert", mean), ("Tiefstwert", lo)] {
-                                ui.label(format!("{} {}", decimal(v, 1), series.unit));
-                                ui.weak(label);
-                                ui.add_space(12.0);
+                                // the label small above its value, as one text
+                                let mut figure =
+                                    egui::text::LayoutJob { halign: egui::Align::RIGHT, ..Default::default() };
+                                let font = |size| egui::TextFormat::simple(egui::FontId::proportional(size), p.muted);
+                                figure.append(&format!("{label}\n"), 0.0, font(15.0));
+                                let value = format!("{} {}", decimal(v, 1), series.unit);
+                                figure.append(&value, 0.0, egui::TextFormat { color: p.text, ..font(24.0) });
+                                ui.label(figure);
                             }
                         }
                     });
@@ -361,10 +369,11 @@ impl Chart {
                     .allow_boxed_zoom(false)
                     .show_background(false)
                     .show_axes([bottom, true])
-                    .grid_color(GRID_COLOR)
+                    .grid_color(p.grid)
                     // labelled lines clearly stronger than the ones between
                     .grid_fade(0.6)
                     .grid_spacing(GRID_MIN_PX..=300.0)
+                    .cursor_color(p.muted)
                     .x_grid_spacer(move |input| time_grid(input, &tz_grid))
                     .x_axis_formatter(move |mark, _| time_label(mark, &tz_label))
                     .y_grid_spacer(value_grid)
@@ -388,31 +397,33 @@ impl Chart {
                             decimal(r.humidity, 1)
                         ))
                     });
-                let response = plot.show(ui, |p| {
-                    let bounds = p.plot_bounds();
+                let response = plot.show(ui, |plot| {
+                    let bounds = plot.plot_bounds();
                     // on the first frame the plot does not know the data yet
                     let (mut x0, mut x1) = if fresh { (first, last) } else { (bounds.min()[0], bounds.max()[0]) };
                     // the mouse wheel zooms the time around the pointer
-                    let scroll = p.ctx().input(|i| i.smooth_scroll_delta.y) as f64;
-                    if let (true, Some(at)) = (scroll != 0.0 && p.response().hovered(), p.pointer_coordinate()) {
+                    let scroll = plot.ctx().input(|i| i.smooth_scroll_delta.y) as f64;
+                    if let (true, Some(at)) = (scroll != 0.0 && plot.response().hovered(), plot.pointer_coordinate()) {
                         let factor = (-scroll / 200.0).exp();
                         (x0, x1) = (at.x + (x0 - at.x) * factor, at.x + (x1 - at.x) * factor);
                     }
                     let (x0, x1) = clamp_view((x0, x1), (first, last), min);
-                    p.set_plot_bounds_x(x0..=x1);
+                    plot.set_plot_bounds_x(x0..=x1);
                     // the height follows what is shown
                     let shown = visible(&series.points, (x0, x1));
+                    let mut floor = 0.0;
                     if let Some((lo, hi, _)) = stats(if shown.is_empty() { &series.points } else { shown }) {
                         let pad = ((hi - lo) * 0.08).max(0.5);
-                        p.set_plot_bounds_y(lo - pad..=hi + pad);
+                        plot.set_plot_bounds_y(lo - pad..=hi + pad);
+                        floor = lo - pad;
                     }
-                    p.line(Line::new(series.name, PlotPoints::Borrowed(&series.points)).color(series.color).width(2.0));
+                    // a faint tint under the line, down to the bottom of the chart
+                    let line = Line::new(series.name, PlotPoints::Borrowed(&series.points)).color(color).width(2.0);
+                    plot.line(line.fill(floor as f32).fill_alpha(0.08));
                     // single readings would not show as a line
                     if series.points.len() <= 200 {
-                        p.points(
-                            Points::new(series.name, PlotPoints::Borrowed(&series.points))
-                                .color(series.color)
-                                .radius(3.0),
+                        plot.points(
+                            Points::new(series.name, PlotPoints::Borrowed(&series.points)).color(color).radius(3.0),
                         );
                     }
                 });
@@ -422,15 +433,6 @@ impl Chart {
         }
         self.view = Some(shown);
     }
-}
-
-/// A white card with a thin border, like the cards of KDE's System Monitor.
-fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(Color32::WHITE)
-        .stroke((1.0, CARD_STROKE))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(16, 12))
 }
 
 #[cfg(test)]

@@ -59,7 +59,12 @@ command line.
   unplugged, so that no click reads the new measurement and so ends it.
 - **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
   and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
-  of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file.
+  of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file, as it is
+  shown (dark in the dark theme).
+- **Darstellung** (bottom left) chooses light, dark or **Automatisch**, which follows the desktop: on Linux through
+  the XDG desktop portal, also when the desktop switches while the window is open; on Windows from the system's
+  setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on Windows in
+  `%APPDATA%\dl120th\theme`. Both themes use the desktop's font (Noto Sans, Segoe UI) at a large size.
 - The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
   ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
 - Without a time zone set on the computer the window reads and starts nothing, since every time would be wrong.
@@ -160,6 +165,8 @@ Pitfalls found on a real unit:
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
 - The window is German only.
+- On Linux, "Automatisch" needs a desktop portal that reports the colour scheme (KDE and GNOME do); without one the
+  window is light.
 - On a computer without a graphics driver (a virtual machine, for example) Windows draws the window on the processor:
   everything works, but zooming and moving the charts is sluggish.
 - Writing a configuration is proven on one unit. No vendor software exists any more to repair a logger, so the
@@ -185,7 +192,8 @@ The tests need no logger: the protocol, every command and the window run against
 (`src/fake.rs`) that answers like a real one and can time out, stall, disappear, return `0xff`, reject a
 configuration or hang after a transfer that was cut off. Only the USB code itself (`Logger::open`) needs a real unit.
 The window tests use [egui_kittest](https://crates.io/crates/egui_kittest) through the accessibility tree, without a
-GPU; they check behaviour, not pixels.
+GPU; they check behaviour, not pixels. A test checks the contrast of both colour palettes instead: every text colour
+reaches 4.5 : 1 on the surfaces it is used on, lines and marks 3 : 1.
 
 ## Credits
 

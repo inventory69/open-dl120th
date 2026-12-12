@@ -13,6 +13,10 @@ nusb = "0.2"
 [dev-dependencies]
 egui_kittest = "0.38"
 
+# the desktop portal, for the light or dark style (already in the tree through accesskit)
+[target.'cfg(not(windows))'.dependencies]
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",

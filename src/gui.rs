@@ -13,34 +13,126 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Button, Color32, ComboBox, FontFamily, FontId, Id, Layout, Margin, RichText, ScrollArea, Sense,
-    TextEdit, Ui, Vec2, WidgetInfo,
+    self, Align, Button, Color32, ComboBox, CornerRadius, FontFamily, FontId, Id, Layout, Margin, RichText, ScrollArea,
+    Sense, Shadow, TextEdit, Theme, ThemePreference, Ui, Vec2, WidgetInfo,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::chart::{CARD_STROKE, Chart, count, day, day_time, days, duration, every, local};
+use crate::chart::{Chart, count, day, day_time, days, duration, every, local};
 use crate::logger::{self, Config, INTERVALS, Logger, MAX_SAMPLES, Setup};
 use crate::{platform, store};
 
-// KDE's Breeze Light colours
-const WINDOW: Color32 = Color32::from_rgb(0xef, 0xf0, 0xf1);
-const BUTTON: Color32 = Color32::from_rgb(0xfc, 0xfc, 0xfc);
-const TEXT: Color32 = Color32::from_rgb(0x23, 0x26, 0x29);
-const WEAK: Color32 = Color32::from_rgb(0x70, 0x7d, 0x8a);
-const ACCENT: Color32 = Color32::from_rgb(0x3d, 0xae, 0xe9);
-const LINK: Color32 = Color32::from_rgb(0x29, 0x80, 0xb9);
-const SELECTED: Color32 = Color32::from_rgb(0xd6, 0xec, 0xf8);
-const SEPARATOR: Color32 = Color32::from_rgb(0xb5, 0xb9, 0xbd);
-const NEGATIVE: Color32 = Color32::from_rgb(0xda, 0x44, 0x53);
-const NEUTRAL: Color32 = Color32::from_rgb(0xf6, 0x74, 0x00);
-const POSITIVE: Color32 = Color32::from_rgb(0x27, 0xae, 0x60);
+/// The colours of one theme. The window is a tinted frame (the logger and the
+/// list) around a sheet (the measurement); colour is kept for the readings and
+/// for what needs attention. Every text colour reaches 4.5 : 1 on the surfaces
+/// it is used on, which a test checks.
+pub struct Palette {
+    /// The frame: the sidebar and the edge around the sheet, tinted green-grey.
+    pub frame: Color32,
+    /// The sheet with the measurement, the dialog, buttons and fields.
+    pub sheet: Color32,
+    /// Under the pointer, and the track of the theme switch.
+    pub raised: Color32,
+    pub pressed: Color32,
+    /// The edge of the sheet, of the dialog and of the entry shown.
+    pub border: Color32,
+    /// The line between the two charts.
+    pub rule: Color32,
+    /// The edge of buttons and fields.
+    pub control: Color32,
+    pub grid: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    /// The one main button: ink, with the sheet colour on it.
+    pub primary: Color32,
+    pub on_primary: Color32,
+    /// Marked text and the chosen entry of a list that pops up.
+    pub selection: Color32,
+    pub temperature: Color32,
+    pub humidity: Color32,
+    pub positive: Color32,
+    pub negative: Color32,
+    pub warning: Color32,
+    /// Backgrounds of messages: positive, warning, error (information uses `raised`).
+    pub positive_bg: Color32,
+    pub warning_bg: Color32,
+    pub negative_bg: Color32,
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub const LIGHT: Palette = Palette {
+    frame: rgb(0xf1f4f2),
+    sheet: rgb(0xffffff),
+    raised: rgb(0xe6ebe8),
+    pressed: rgb(0xdbe1dd),
+    border: rgb(0xdde3df),
+    rule: rgb(0xe8ece9),
+    control: rgb(0xc3cac6),
+    grid: rgb(0xd5dbd8),
+    text: rgb(0x131416),
+    muted: rgb(0x5a605d),
+    primary: rgb(0x131416),
+    on_primary: rgb(0xffffff),
+    selection: rgb(0xd7e0db),
+    temperature: rgb(0xc2410c),
+    humidity: rgb(0x1f6fb2),
+    positive: rgb(0x1e7b4f),
+    negative: rgb(0xc4242a),
+    warning: rgb(0xa86f0c),
+    positive_bg: rgb(0xe5f4ea),
+    warning_bg: rgb(0xfdf3dc),
+    negative_bg: rgb(0xfbe9e8),
+};
+
+pub const DARK: Palette = Palette {
+    frame: rgb(0x101211),
+    sheet: rgb(0x191c1b),
+    raised: rgb(0x252a28),
+    pressed: rgb(0x2e3431),
+    border: rgb(0x2a2f2d),
+    rule: rgb(0x262b29),
+    control: rgb(0x4a524e),
+    grid: rgb(0x3a413d),
+    text: rgb(0xeef1ef),
+    muted: rgb(0xa6aeaa),
+    primary: rgb(0xeef1ef),
+    on_primary: rgb(0x101211),
+    selection: rgb(0x34403a),
+    temperature: rgb(0xf0874a),
+    humidity: rgb(0x5aa7e6),
+    positive: rgb(0x4cc488),
+    negative: rgb(0xf0707a),
+    warning: rgb(0xe8b04a),
+    positive_bg: rgb(0x16261d),
+    warning_bg: rgb(0x2b2415),
+    negative_bg: rgb(0x2e1b1c),
+};
+
+/// The palette of the theme shown.
+pub fn palette(ctx: &egui::Context) -> &'static Palette {
+    match ctx.theme() {
+        Theme::Light => &LIGHT,
+        Theme::Dark => &DARK,
+    }
+}
 
 const BODY: f32 = 18.0;
 const SMALL: f32 = 15.0;
 const SIDEBAR: f32 = 360.0;
 /// How often the device list is checked for a logger.
 const POLL: Duration = Duration::from_millis(500);
+/// Where the desktop's light or dark style is kept for `raw_input_hook`.
+const DESKTOP_STYLE: &str = "desktop style";
+const ICON: &[u8] = include_bytes!("../packaging/dl120th.png");
+
+/// The semibold weight of the text face, for titles.
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
 
 /// Open the window. `tz` is the local time zone, or why there is none.
 pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
@@ -50,9 +142,7 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
             // matches packaging/dl120th.desktop, so the desktop shows its icon
             .with_app_id("dl120th")
             // for Windows and X11, which take the icon from the window
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../packaging/dl120th.png")).unwrap_or_default(),
-            )
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default())
             .with_maximized(true)
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
@@ -62,8 +152,15 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
+            let theme_file = platform::config_dir().map(|dir| dir.join("dl120th").join("theme"));
+            cc.egui_ctx.set_theme(theme_file.as_deref().map_or(ThemePreference::System, load_theme));
+            let ctx = cc.egui_ctx.clone();
+            platform::watch_style(move |theme| {
+                ctx.data_mut(|d| d.insert_temp(Id::unique(DESKTOP_STYLE), theme));
+                ctx.request_repaint();
+            });
             let device = Device { plugged_in: watch(cc.egui_ctx.clone()), open: Arc::new(Logger::open) };
-            Ok(Box::new(App::new(device, tz, store::data_dir())))
+            Ok(Box::new(App::new(device, tz, store::data_dir(), theme_file)))
         }),
     )
 }
@@ -86,61 +183,104 @@ fn watch(ctx: egui::Context) -> Box<dyn Fn() -> bool> {
     Box::new(move || plugged.load(Ordering::Relaxed))
 }
 
-/// Light theme, large type in the desktop's font, Breeze colours.
+/// Light, dark or as the desktop, as chosen last.
+fn load_theme(file: &Path) -> ThemePreference {
+    match std::fs::read_to_string(file).unwrap_or_default().trim() {
+        "light" => ThemePreference::Light,
+        "dark" => ThemePreference::Dark,
+        _ => ThemePreference::System,
+    }
+}
+
+fn save_theme(file: &Path, theme: ThemePreference) -> io::Result<()> {
+    let word = match theme {
+        ThemePreference::Light => "light",
+        ThemePreference::Dark => "dark",
+        ThemePreference::System => "system",
+    };
+    std::fs::create_dir_all(file.parent().unwrap_or(file))?;
+    std::fs::write(file, word)
+}
+
+/// The desktop's font in two weights, large type, and both themes.
 fn style(ctx: &egui::Context) {
     // egui's own font is thin and small
-    let font = platform::font_file()
-        .filter(|path| path.extension().is_some_and(|ext| ["ttf", "otf"].iter().any(|e| ext.eq_ignore_ascii_case(e))));
-    if let Some(bytes) = font.and_then(|path| std::fs::read(path).ok()) {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("system".into(), Arc::new(egui::FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "system".into());
-        ctx.set_fonts(fonts);
+    let mut fonts = egui::FontDefinitions::default();
+    let mut load = |semibold: bool| {
+        let file = platform::font_file(semibold).filter(|path| {
+            path.extension().is_some_and(|ext| ["ttf", "otf"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        });
+        let bytes = file.and_then(|path| std::fs::read(path).ok())?;
+        let name = if semibold { "system semibold" } else { "system" };
+        fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(bytes)));
+        Some(name.to_string())
+    };
+    let (regular_face, semibold_face) = (load(false), load(true));
+    let mut regular = fonts.families[&FontFamily::Proportional].clone();
+    regular.splice(0..0, regular_face);
+    // without a semibold face, titles are set in the regular one
+    let mut strong = regular.clone();
+    strong.splice(0..0, semibold_face);
+    fonts.families.insert(FontFamily::Proportional, regular);
+    fonts.families.insert(semibold(), strong);
+    ctx.set_fonts(fonts);
+    for (theme, p) in [(Theme::Light, &LIGHT), (Theme::Dark, &DARK)] {
+        ctx.style_mut_of(theme, |s| visuals(s, p));
     }
-    ctx.set_theme(egui::Theme::Light);
-    ctx.style_mut_of(egui::Theme::Light, |s| {
-        use egui::TextStyle::*;
-        s.text_styles = [
-            (Heading, FontId::proportional(28.0)),
-            (Body, FontId::proportional(BODY)),
-            (Button, FontId::proportional(BODY)),
-            (Small, FontId::proportional(SMALL)),
-            (Monospace, FontId::monospace(16.0)),
-        ]
-        .into();
-        s.spacing.item_spacing = Vec2::new(10.0, 10.0);
-        s.spacing.button_padding = Vec2::new(16.0, 8.0);
-        s.spacing.interact_size.y = 36.0;
-        s.spacing.combo_width = 260.0;
-        s.spacing.icon_width = 20.0;
-        s.spacing.icon_width_inner = 10.0;
-        let v = &mut s.visuals;
-        v.panel_fill = WINDOW;
-        v.window_fill = Color32::WHITE;
-        v.window_stroke = (1.0, CARD_STROKE).into();
-        v.window_corner_radius = 8.into();
-        v.extreme_bg_color = Color32::WHITE;
-        v.faint_bg_color = Color32::from_rgb(0xf7, 0xf7, 0xf7);
-        v.weak_text_color = Some(WEAK);
-        v.hyperlink_color = LINK;
-        // light blue with blue text: selected menu entries, marked text, and
-        // the outline of the field being typed in
-        v.selection.bg_fill = SELECTED;
-        v.selection.stroke = (1.5, LINK).into();
-        let w = &mut v.widgets;
-        w.noninteractive.fg_stroke.color = TEXT;
-        w.noninteractive.bg_stroke.color = CARD_STROKE;
-        for (state, border) in [(&mut w.inactive, SEPARATOR), (&mut w.hovered, ACCENT), (&mut w.active, ACCENT)] {
-            state.bg_fill = BUTTON;
-            state.weak_bg_fill = BUTTON;
-            state.bg_stroke = (1.0, border).into();
-            state.fg_stroke.color = TEXT;
-            state.corner_radius = 5.into();
-            state.expansion = 0.0;
-        }
-        w.active.weak_bg_fill = SELECTED;
-        w.open = w.hovered;
-    });
+}
+
+fn visuals(s: &mut egui::Style, p: &Palette) {
+    use egui::TextStyle::*;
+    s.text_styles = [
+        (Heading, FontId::new(28.0, semibold())),
+        (Body, FontId::proportional(BODY)),
+        (Button, FontId::proportional(BODY)),
+        (Small, FontId::proportional(SMALL)),
+        (Monospace, FontId::monospace(16.0)),
+    ]
+    .into();
+    s.spacing.item_spacing = Vec2::new(10.0, 10.0);
+    s.spacing.button_padding = Vec2::new(16.0, 9.0);
+    s.spacing.interact_size.y = 40.0;
+    s.spacing.combo_width = 260.0;
+    s.spacing.icon_width = 20.0;
+    s.spacing.icon_width_inner = 10.0;
+    let v = &mut s.visuals;
+    v.panel_fill = p.frame;
+    v.window_fill = p.sheet;
+    v.window_stroke = (1.0, p.border).into();
+    v.window_corner_radius = 16.into();
+    v.menu_corner_radius = 8.into();
+    // only what floats has a shadow: the dialog, menus, the reading under the pointer
+    let alpha = if v.dark_mode { 110 } else { 28 };
+    v.window_shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(alpha) };
+    v.popup_shadow = Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(alpha) };
+    v.extreme_bg_color = p.sheet;
+    v.faint_bg_color = p.raised;
+    v.weak_text_color = Some(p.muted);
+    v.hyperlink_color = p.text;
+    v.disabled_alpha = 0.6;
+    // marked text and the chosen entry of a list; the field typed in gets an ink edge
+    v.selection.bg_fill = p.selection;
+    v.selection.stroke = (1.5, p.text).into();
+    v.text_cursor.stroke.color = p.text;
+    let w = &mut v.widgets;
+    w.noninteractive.fg_stroke.color = p.text;
+    w.noninteractive.bg_stroke.color = p.border;
+    w.noninteractive.bg_fill = p.sheet;
+    for (state, fill, border) in [
+        (&mut w.inactive, p.sheet, p.control),
+        (&mut w.hovered, p.raised, p.muted),
+        (&mut w.active, p.pressed, p.muted),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = (1.0, border).into();
+        state.fg_stroke.color = p.text;
+        state.corner_radius = CornerRadius::same(8);
+        state.expansion = 0.0;
+    }
+    w.open = w.hovered;
 }
 
 /// How the window reaches the logger; tests pass a fake unit.
@@ -345,10 +485,13 @@ pub struct App<P> {
     picture: Picture,
     picture_rect: egui::Rect,
     pictures: (Sender<io::Result<PathBuf>>, Receiver<io::Result<PathBuf>>),
+    /// Where the choice of light, dark or as the desktop is kept.
+    theme_file: Option<PathBuf>,
+    icon: Option<egui::TextureHandle>,
 }
 
 impl<P: Read + Write + 'static> App<P> {
-    pub fn new(device: Device<P>, tz: Result<TimeZone, String>, dir: PathBuf) -> Self {
+    pub fn new(device: Device<P>, tz: Result<TimeZone, String>, dir: PathBuf, theme_file: Option<PathBuf>) -> Self {
         let (tz, fatal) = match tz {
             Ok(tz) => (tz, None),
             Err(e) => (
@@ -378,6 +521,8 @@ impl<P: Read + Write + 'static> App<P> {
             picture: Picture::None,
             picture_rect: egui::Rect::NOTHING,
             pictures: mpsc::channel(),
+            theme_file,
+            icon: None,
         };
         app.refresh(None);
         app
@@ -401,14 +546,27 @@ impl<P: Read + Write + 'static> App<P> {
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        let p = palette(&ctx);
         egui::Panel::left("logger")
             .exact_size(SIDEBAR)
             .resizable(false)
-            .frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(Margin::same(16)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(p.frame).inner_margin(Margin::same(20)))
             .show(ui, |ui| self.sidebar(ui));
+        // the measurement on a sheet, inset from the window's edges
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(WINDOW).inner_margin(Margin::same(24)))
-            .show(ui, |ui| self.page(ui));
+            .frame(egui::Frame::new().fill(p.frame).inner_margin(Margin { left: 0, right: 8, top: 8, bottom: 8 }))
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(p.sheet)
+                    .stroke((1.0, p.border))
+                    .corner_radius(16)
+                    .inner_margin(Margin::same(24))
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        self.page(ui);
+                    });
+            });
         self.dialog(&ctx);
         self.take_picture(&ctx);
     }
@@ -557,18 +715,36 @@ impl<P: Read + Write + 'static> App<P> {
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
-        heading(ui, "Logger");
+        let p = palette(ui.ctx());
+        // the program, by its icon and name
+        let icon = self.icon.get_or_insert_with(|| {
+            let png = eframe::icon_data::from_png_bytes(ICON).unwrap_or_default();
+            let image = egui::ColorImage::from_rgba_unmultiplied([png.width as usize, png.height as usize], &png.rgba);
+            let smooth =
+                egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+            ui.ctx().load_texture("icon", image, smooth)
+        });
         ui.horizontal(|ui| {
-            let (color, text) = match (self.job.is_some(), self.plugged) {
-                (true, _) => (ACCENT, "Logger wird gelesen"),
-                (false, true) => (POSITIVE, "Logger angesteckt"),
-                (false, false) => (SEPARATOR, "Kein Logger angesteckt"),
+            ui.add(egui::Image::new((icon.id(), Vec2::splat(32.0))));
+            ui.label(RichText::new("Datenlogger").size(22.0).family(semibold()));
+        });
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let text = match (self.job.is_some(), self.plugged) {
+                (true, _) => "Logger wird gelesen",
+                (false, true) => "Logger angesteckt",
+                (false, false) => "Kein Logger angesteckt",
             };
+            // like the logger's own green lamp
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 6.0, color);
+            if self.plugged {
+                ui.painter().circle_filled(dot.center(), 6.0, p.positive);
+            } else {
+                ui.painter().circle_stroke(dot.center(), 5.0, (1.5, p.muted));
+            }
             ui.label(text);
         });
-        let full = Vec2::new(ui.available_width(), 40.0);
+        let full = Vec2::new(ui.available_width(), 44.0);
         if let Some(job) = &self.job {
             let (text, fraction) = match (job.task, job.progress) {
                 (Task::Fetch, Some((n, total))) => (
@@ -582,36 +758,31 @@ impl<P: Read + Write + 'static> App<P> {
                 (Task::Start, Some(_)) => ("Neue Messung wird eingerichtet …".into(), 1.0),
                 (_, None) => ("Verbindung zum Logger …".into(), 0.0),
             };
-            ui.scope(|ui| {
-                // the track, which is white by default like the sidebar
-                ui.visuals_mut().extreme_bg_color = WINDOW;
-                ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).fill(ACCENT));
-            });
+            ui.add(egui::ProgressBar::new(fraction).desired_height(10.0).fill(p.primary));
             ui.label(text);
         } else {
             // without a time zone the times written and saved would be wrong
             let ready = self.plugged && !self.started && self.fatal.is_none();
-            let fetch = Button::new(RichText::new("Messwerte holen").color(Color32::WHITE)).fill(ACCENT).min_size(full);
-            if ui.add_enabled(ready, fetch).clicked() {
+            if ui.add_enabled(ready, primary(p, "Messwerte holen", ready).min_size(full)).clicked() {
                 self.start_job(ui.ctx(), Task::Fetch, None);
             }
             if ui.add_enabled(ready, Button::new("Neue Messung starten …").min_size(full)).clicked() {
                 self.form = Some(Form::new(self.last_config.as_ref()));
             }
-            ui.label(
-                RichText::new(match (self.plugged, self.started) {
+            small(
+                ui,
+                match (self.plugged, self.started) {
                     (true, true) => "Bis zum Abziehen gesperrt, damit die neue Messung nicht aus Versehen endet.",
                     (true, false) => "Das Auslesen beendet die laufende Messung.",
                     (false, _) => "Zum Auslesen oder Starten den Logger in einen USB-Anschluss stecken.",
-                })
-                .size(SMALL)
-                .color(WEAK),
+                },
+                p.muted,
             );
         }
         if let Some(n) = &self.logger_notice {
             notice(ui, n);
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if ui.button("Ordner öffnen").on_hover_text(self.dir.display().to_string()).clicked() {
@@ -623,15 +794,27 @@ impl<P: Read + Write + 'static> App<P> {
                     );
                 }
             }
+            ui.add_space(6.0);
+            if let Some(choice) = theme_switch(ui) {
+                ui.ctx().set_theme(choice);
+                if let Some(file) = &self.theme_file
+                    && let Err(e) = save_theme(file, choice)
+                {
+                    self.page_notice =
+                        Notice::new(Tone::Error, format!("Die Darstellung ließ sich nicht speichern ({e})."));
+                }
+            }
+            small(ui, "Darstellung", p.muted);
+            ui.add_space(6.0);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.separator();
-                heading(ui, "Gespeicherte Messungen");
+                ui.label(RichText::new("Gespeicherte Messungen").family(semibold()));
                 if self.measurements.is_empty() {
-                    ui.label(RichText::new("Noch keine").color(WEAK));
+                    ui.label(RichText::new("Noch keine").color(p.muted));
                 }
                 let shown = self.chart.as_ref().map(|c| c.measurement.path.clone());
                 let mut picked = None;
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // never taller than the room left, or it would cover what is below
+                ScrollArea::vertical().auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (i, m) in self.measurements.iter().enumerate() {
                         let first = local(m.readings[0].time, &self.tz);
@@ -652,6 +835,7 @@ impl<P: Read + Write + 'static> App<P> {
     }
 
     fn page(&mut self, ui: &mut Ui) {
+        let p = palette(ui.ctx());
         if let Some(text) = &self.fatal {
             notice(ui, &Notice { tone: Tone::Error, text: text.clone() });
             return;
@@ -662,8 +846,8 @@ impl<P: Read + Write + 'static> App<P> {
         let Some(chart) = &mut self.chart else {
             ui.add_space(ui.available_height() / 3.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Noch keine Messungen gespeichert").size(26.0));
-                ui.label(RichText::new("Logger anstecken und auf „Messwerte holen“ klicken.").color(WEAK));
+                ui.label(RichText::new("Noch keine Messungen gespeichert").size(24.0).family(semibold()));
+                ui.label(RichText::new("Logger anstecken und auf „Messwerte holen“ klicken.").color(p.muted));
             });
             return;
         };
@@ -673,22 +857,19 @@ impl<P: Read + Write + 'static> App<P> {
         let n = m.readings.len() as u64;
         let (title, path) = (m.title(), m.path.clone());
         let mut action = None;
+        // the buttons beside the title, or below it when the window is too narrow
+        let buttons = self.picture == Picture::None;
+        let width = |text: &str, font| ui.painter().layout_no_wrap(text.into(), font, p.text).size().x;
+        let pad = 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+        let wanted = width(&title, FontId::new(28.0, semibold()))
+            + ACTIONS.iter().map(|(label, _)| width(label, FontId::proportional(BODY)) + pad).sum::<f32>();
+        let beside = wanted + 24.0 <= ui.available_width();
         let rect = ui
             .scope(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(28.0));
-                    if self.picture == Picture::None {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            for (label, hint) in [
-                                ("In LibreOffice öffnen", "Die Messwerte als Tabelle öffnen"),
-                                ("Als Bild speichern", "Die Diagramme als PNG-Bild neben die Messwerte legen"),
-                                ("Ganze Messung zeigen", "Auch per Doppelklick ins Diagramm"),
-                            ] {
-                                if ui.button(label).on_hover_text(hint).clicked() {
-                                    action = Some(label);
-                                }
-                            }
-                        });
+                    ui.heading(title);
+                    if buttons && beside {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| action = actions(ui, true));
                     }
                 });
                 ui.label(
@@ -699,10 +880,13 @@ impl<P: Read + Write + 'static> App<P> {
                         count(n),
                         if n == 1 { "Messwert" } else { "Messwerte" }
                     ))
-                    .color(WEAK),
+                    .color(p.muted),
                 );
-                ui.add_space(4.0);
-                chart.show(ui, &self.tz, std::mem::take(&mut self.reset_view));
+                if buttons && !beside {
+                    ui.horizontal_wrapped(|ui| action = actions(ui, false));
+                }
+                ui.add_space(12.0);
+                chart.show(ui, &self.tz, std::mem::take(&mut self.reset_view), p);
             })
             .response
             .rect;
@@ -768,12 +952,13 @@ impl<P: Read + Write + 'static> App<P> {
         let mut start = None;
         let mut cancel = false;
         let modal = egui::Modal::new(Id::unique("new measurement"))
-            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(Margin::same(24)))
+            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(Margin::same(28)))
             .show(ctx, |ui| {
                 ui.set_width(600.0);
-                ui.label(RichText::new("Neue Messung starten").size(26.0));
+                ui.label(RichText::new("Neue Messung starten").size(24.0).family(semibold()));
                 ui.add_space(8.0);
                 let setup = form.setup();
+                let p = palette(ui.ctx());
                 egui::Grid::new("choices").num_columns(2).spacing([20.0, 14.0]).show(ui, |ui| {
                     let label = form_label(ui, "Name");
                     ui.vertical(|ui| {
@@ -785,9 +970,13 @@ impl<P: Read + Write + 'static> App<P> {
                         .labelled_by(label.id);
                         match logger_name(&form.name) {
                             Ok(name) if name != form.name.trim() => {
-                                small(ui, format!("Gespeichert wird „{name}“: Der Logger kennt keine Umlaute."), WEAK);
+                                small(
+                                    ui,
+                                    format!("Gespeichert wird „{name}“: Der Logger kennt keine Umlaute."),
+                                    p.muted,
+                                );
                             }
-                            Err(e) if !form.name.trim().is_empty() => small(ui, e, NEGATIVE),
+                            Err(e) if !form.name.trim().is_empty() => small(ui, e, p.negative),
                             _ => {}
                         }
                     });
@@ -818,7 +1007,7 @@ impl<P: Read + Write + 'static> App<P> {
                                 count(MAX_SAMPLES.into()),
                                 duration(lasts)
                             ),
-                            WEAK,
+                            p.muted,
                         );
                     });
                     ui.end_row();
@@ -842,13 +1031,12 @@ impl<P: Read + Write + 'static> App<P> {
                     ui.end_row();
                 });
                 ui.add_space(8.0);
-                small(ui, "Vorher werden die Messwerte auf dem Logger gesichert, danach gelöscht.", WEAK);
+                small(ui, "Vorher werden die Messwerte auf dem Logger gesichert, danach gelöscht.", p.muted);
                 ui.add_space(8.0);
                 // one row, right-aligned: on its own the layout would take all the height left
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let go = Button::new(RichText::new("Messung starten").color(Color32::WHITE)).fill(ACCENT);
-                        if ui.add_enabled(setup.is_ok(), go).clicked() {
+                        if ui.add_enabled(setup.is_ok(), primary(p, "Messung starten", setup.is_ok())).clicked() {
                             start = setup.ok();
                         }
                         if ui.button("Abbrechen").clicked() {
@@ -871,6 +1059,14 @@ impl<P: Read + Write + 'static> eframe::App for App<P> {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+
+    /// The desktop's light or dark style as `platform::watch_style` reports it,
+    /// where winit reports none; egui follows it while the choice is "Automatisch".
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(Some(theme)) = ctx.data(|d| d.get_temp::<Option<Theme>>(Id::unique(DESKTOP_STYLE))) {
+            raw_input.system_theme = Some(theme);
+        }
+    }
 }
 
 /// The label of a row in a form: right-aligned, level with the first line
@@ -883,12 +1079,36 @@ fn form_label(ui: &mut Ui, text: &str) -> egui::Response {
     .inner
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(21.0));
+/// What can be done with the measurement shown, with a hint each.
+const ACTIONS: [(&str, &str); 3] = [
+    ("Ganze Messung zeigen", "Auch per Doppelklick ins Diagramm"),
+    ("Als Bild speichern", "Die Diagramme als PNG-Bild neben die Messwerte legen"),
+    ("In LibreOffice öffnen", "Die Messwerte als Tabelle öffnen"),
+];
+
+/// The buttons of `ACTIONS`, in reverse for a right-to-left row; the one clicked.
+fn actions(ui: &mut Ui, reverse: bool) -> Option<&'static str> {
+    let mut clicked = None;
+    let mut order: Vec<_> = ACTIONS.iter().collect();
+    if reverse {
+        order.reverse();
+    }
+    for (label, hint) in order {
+        if ui.button(*label).on_hover_text(*hint).clicked() {
+            clicked = Some(*label);
+        }
+    }
+    clicked
 }
 
 fn small(ui: &mut Ui, text: impl Into<String>, color: Color32) {
     ui.label(RichText::new(text).size(SMALL).color(color));
+}
+
+/// The one main action: filled in ink. Disabled, it looks like any other
+/// button, since a dimmed ink fill would leave its label hard to read.
+fn primary<'a>(p: &Palette, text: &'a str, enabled: bool) -> Button<'a> {
+    if enabled { Button::new(RichText::new(text).color(p.on_primary)).fill(p.primary) } else { Button::new(text) }
 }
 
 /// "Temperatur von [0] bis [40] °C"
@@ -906,48 +1126,85 @@ fn limits(ui: &mut Ui, what: &str, lo: &mut i32, hi: &mut i32, range: std::ops::
     });
 }
 
-/// A message box with a coloured edge, like KDE's inline messages.
+/// A message, tinted by what it is about; information is a plain card.
 fn notice(ui: &mut Ui, n: &Notice) {
-    let color = match n.tone {
-        Tone::Info => ACCENT,
-        Tone::Positive => POSITIVE,
-        Tone::Warning => NEUTRAL,
-        Tone::Error => NEGATIVE,
+    let p = palette(ui.ctx());
+    let (fill, edge) = match n.tone {
+        Tone::Info => (p.sheet, p.control),
+        Tone::Positive => (p.positive_bg, p.positive),
+        Tone::Warning => (p.warning_bg, p.warning),
+        Tone::Error => (p.negative_bg, p.negative),
     };
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke((1.0, color))
-        .corner_radius(5)
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
+    egui::Frame::new().fill(fill).stroke((1.0, edge)).corner_radius(8).inner_margin(Margin::symmetric(14, 12)).show(
+        ui,
+        |ui| {
             ui.set_width(ui.available_width());
             ui.label(&n.text);
-        });
+        },
+    );
 }
 
-/// An entry of the list of measurements: title and a line below, selected in
-/// the accent colour like the lists of KDE apps.
+/// An entry of the list of measurements: title and a line below. The one
+/// shown is set like the sheet that shows it.
 fn list_item(ui: &mut Ui, title: &str, sub: &str, selected: bool) -> egui::Response {
+    let p = palette(ui.ctx());
     let width = ui.available_width();
-    let layout = |text: &str, size| {
-        ui.painter().layout(text.into(), FontId::proportional(size), Color32::PLACEHOLDER, width - 24.0)
-    };
-    let (title_text, sub_text) = (layout(title, BODY), layout(sub, SMALL));
-    let height = title_text.size().y + sub_text.size().y + 18.0;
+    let layout =
+        |text: &str, size, color| ui.painter().layout(text.into(), FontId::proportional(size), color, width - 28.0);
+    let (title_text, sub_text) = (layout(title, BODY, p.text), layout(sub, SMALL, p.muted));
+    let height = title_text.size().y + sub_text.size().y + 20.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, title));
-    let (bg, fg, weak) = match (selected, response.hovered()) {
-        (true, _) => (ACCENT, Color32::WHITE, Color32::WHITE),
-        (false, true) => (ACCENT.gamma_multiply(0.15), TEXT, WEAK),
-        (false, false) => (Color32::TRANSPARENT, TEXT, WEAK),
+    let (fill, edge) = match (selected, response.hovered()) {
+        (true, _) => (p.sheet, p.border),
+        (false, true) => (p.raised, Color32::TRANSPARENT),
+        (false, false) => (Color32::TRANSPARENT, Color32::TRANSPARENT),
     };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 5, bg);
-    let top = rect.min + Vec2::new(12.0, 8.0);
+    let edge = if response.has_focus() { egui::Stroke::new(2.0, p.text) } else { egui::Stroke::new(1.0, edge) };
+    ui.painter().rect(rect, 8, fill, edge, egui::StrokeKind::Inside);
+    let top = rect.min + Vec2::new(14.0, 9.0);
     let below = top + Vec2::new(0.0, title_text.size().y + 2.0);
-    painter.galley(top, title_text, fg);
-    painter.galley(below, sub_text, weak);
+    ui.painter().galley(top, title_text, p.text);
+    ui.painter().galley(below, sub_text, p.muted);
     response
+}
+
+/// Light, dark or as the desktop: three choices in one track.
+fn theme_switch(ui: &mut Ui) -> Option<ThemePreference> {
+    let p = palette(ui.ctx());
+    let current = ui.ctx().options(|o| o.theme_preference);
+    let mut picked = None;
+    egui::Frame::new().fill(p.raised).corner_radius(10).inner_margin(Margin::same(3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (choice, label, hint) in [
+                (ThemePreference::System, "Automatisch", "Hell oder dunkel, wie im System eingestellt"),
+                (ThemePreference::Light, "Hell", "Immer hell"),
+                (ThemePreference::Dark, "Dunkel", "Immer dunkel"),
+            ] {
+                let selected = choice == current;
+                let text = ui.painter().layout_no_wrap(label.into(), FontId::proportional(BODY), p.text);
+                let (rect, response) = ui.allocate_exact_size(text.size() + Vec2::new(28.0, 14.0), Sense::click());
+                response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+                let fill = match (selected, response.hovered()) {
+                    (true, _) => p.sheet,
+                    (false, true) => p.pressed,
+                    (false, false) => Color32::TRANSPARENT,
+                };
+                let edge = match (response.has_focus(), selected) {
+                    (true, _) => egui::Stroke::new(2.0, p.text),
+                    (false, true) => egui::Stroke::new(1.0, p.border),
+                    (false, false) => egui::Stroke::NONE,
+                };
+                ui.painter().rect(rect, 8, fill, edge, egui::StrokeKind::Inside);
+                ui.painter().galley(rect.center() - text.size() / 2.0, text, p.text);
+                if response.on_hover_text(hint).clicked() {
+                    picked = Some(choice);
+                }
+            }
+        });
+    });
+    picked
 }
 
 #[cfg(test)]
@@ -1045,9 +1302,10 @@ mod tests {
                 None => Ok(Logger::new(shared.clone())),
             }),
         };
-        let app = App::new(device, tz, dir.0.join("Datenlogger"));
+        let app = App::new(device, tz, dir.0.join("Datenlogger"), Some(dir.0.join("theme")));
         let mut harness = Harness::builder()
             .with_size([1400.0, 900.0])
+            .with_context_setup(style)
             .build_ui_state(|ui, app: &mut App<SharedFake>| app.show(ui), app);
         harness.run_ok();
         Rig { harness, fake, plugged, dir }
@@ -1328,6 +1586,80 @@ mod tests {
         assert_eq!(rig.harness.get_all_by_label("Bad").count(), 2, "newest shown");
         rig.click("Keller");
         assert_eq!(rig.harness.get_all_by_label("Keller").count(), 2);
+    }
+
+    /// The contrast ratio of two colours as WCAG defines it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |c: Color32| {
+            let linear = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+        };
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn text_is_readable_in_both_themes() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        for (theme, p) in [("light", &LIGHT), ("dark", &DARK)] {
+            let surfaces =
+                [p.frame, p.sheet, p.raised, p.pressed, p.selection, p.positive_bg, p.warning_bg, p.negative_bg];
+            for (i, bg) in surfaces.into_iter().enumerate() {
+                for fg in [p.text, p.muted] {
+                    assert!(contrast(fg, bg) >= 4.5, "{theme}: text {fg:?} on surface {i}: {:.2}", contrast(fg, bg));
+                }
+            }
+            assert!(contrast(p.on_primary, p.primary) >= 4.5, "{theme}: main button");
+            // chart titles are set in their colours, mistakes in the dialog in red
+            for fg in [p.temperature, p.humidity, p.negative] {
+                assert!(contrast(fg, p.sheet) >= 4.5, "{theme}: {fg:?}: {:.2}", contrast(fg, p.sheet));
+            }
+            // graphics need 3 : 1: the lamp in the sidebar, the edges of messages
+            for fg in [p.positive, p.warning, p.negative] {
+                assert!(contrast(fg, p.frame) >= 3.0, "{theme}: {fg:?}: {:.2}", contrast(fg, p.frame));
+            }
+        }
+    }
+
+    #[test]
+    fn the_choice_of_light_or_dark_is_kept() {
+        let mut rig = rig(holding(&[]), "theme");
+        let file = rig.dir.0.join("theme");
+        assert_eq!(load_theme(&file), ThemePreference::System, "nothing chosen yet");
+        rig.click("Dunkel");
+        assert_eq!(rig.harness.ctx.theme(), Theme::Dark);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "dark");
+        assert_eq!(load_theme(&file), ThemePreference::Dark);
+        rig.click("Hell");
+        assert_eq!(rig.harness.ctx.theme(), Theme::Light);
+        assert_eq!(load_theme(&file), ThemePreference::Light);
+        rig.click("Automatisch");
+        assert_eq!(rig.harness.ctx.options(|o| o.theme_preference), ThemePreference::System);
+        assert_eq!(load_theme(&file), ThemePreference::System);
+        std::fs::write(&file, "purple\n").unwrap();
+        assert_eq!(load_theme(&file), ThemePreference::System);
+        assert!(rig.fake.get().received.is_empty(), "the logger is not touched");
+    }
+
+    #[test]
+    fn the_desktop_style_reaches_egui() {
+        let mut rig = rig(holding(&[]), "desktop");
+        let ctx = rig.harness.ctx.clone();
+        let hooked = |rig: &mut Rig, winit| {
+            let mut raw = egui::RawInput { system_theme: winit, ..Default::default() };
+            eframe::App::raw_input_hook(rig.harness.state_mut(), &ctx, &mut raw);
+            raw.system_theme
+        };
+        // on Windows nothing is reported this way, and winit's value stays
+        assert_eq!(hooked(&mut rig, Some(Theme::Light)), Some(Theme::Light));
+        ctx.data_mut(|d| d.insert_temp(Id::unique(DESKTOP_STYLE), Some(Theme::Dark)));
+        assert_eq!(hooked(&mut rig, None), Some(Theme::Dark));
+        // no preference: egui falls back to light
+        ctx.data_mut(|d| d.insert_temp(Id::unique(DESKTOP_STYLE), None::<Theme>));
+        assert_eq!(hooked(&mut rig, None), None);
     }
 
     #[test]

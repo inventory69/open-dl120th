@@ -1,5 +1,6 @@
 //! What the desktop does differently on Linux and on Windows: where the
-//! documents are, which font it uses, how other programs are started.
+//! documents and settings are, which font and style it uses, how other
+//! programs are started.
 
 pub use imp::*;
 
@@ -11,16 +12,63 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use eframe::egui::Theme;
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::OwnedValue;
+
     /// The documents folder as the desktop names it (`~/Dokumente` on a German system).
     pub fn documents_dir() -> Option<PathBuf> {
         let out = Command::new("xdg-user-dir").arg("DOCUMENTS").output().ok().filter(|out| out.status.success())?;
         Some(PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout))))
     }
 
-    /// The font KDE uses.
-    pub fn font_file() -> Option<PathBuf> {
-        let out = Command::new("fc-match").args(["-f", "%{file}", "Noto Sans:style=Regular"]).output().ok()?;
+    /// Where programs keep their settings.
+    pub fn config_dir() -> Option<PathBuf> {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute());
+        xdg.or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+    }
+
+    /// The font KDE uses, in its regular or semibold weight.
+    pub fn font_file(semibold: bool) -> Option<PathBuf> {
+        let style = if semibold { "Noto Sans:style=SemiBold" } else { "Noto Sans:style=Regular" };
+        let out = Command::new("fc-match").args(["-f", "%{file}", style]).output().ok()?;
         Some(PathBuf::from(OsStr::from_bytes(&out.stdout)))
+    }
+
+    /// Follow the desktop's light or dark style, which winit does not report on
+    /// Linux: `changed` gets it from the XDG desktop portal (KDE, GNOME), once
+    /// and on every change; `None` is no preference, or no portal.
+    pub fn watch_style(changed: impl Fn(Option<Theme>) + Send + 'static) {
+        // on a thread: the portal may first have to be started
+        std::thread::spawn(move || {
+            let key = ("org.freedesktop.appearance", "color-scheme");
+            let signals = Connection::session()
+                .and_then(|bus| {
+                    let portal = Proxy::new(
+                        &bus,
+                        "org.freedesktop.portal.Desktop",
+                        "/org/freedesktop/portal/desktop",
+                        "org.freedesktop.portal.Settings",
+                    )?;
+                    changed(style(portal.call("ReadOne", &key)?));
+                    portal.receive_signal_with_args("SettingChanged", &[(0, key.0), (1, key.1)])
+                })
+                .ok();
+            for message in signals.into_iter().flatten() {
+                if let Ok((_, _, value)) = message.body().deserialize::<(String, String, OwnedValue)>() {
+                    changed(style(value));
+                }
+            }
+        });
+    }
+
+    /// The portal's `color-scheme`: 1 prefers dark, 2 prefers light, 0 neither.
+    fn style(value: OwnedValue) -> Option<Theme> {
+        match u32::try_from(value) {
+            Ok(1) => Some(Theme::Dark),
+            Ok(2) => Some(Theme::Light),
+            _ => None,
+        }
     }
 
     pub fn open_folder(dir: &Path) -> io::Result<()> {
@@ -42,6 +90,20 @@ mod imp {
     /// The window could not be opened: a program started from the menu has no
     /// other place to say so than its error output, which `main` writes anyway.
     pub fn show_error(_text: &str) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_portal_names_the_style() {
+            assert_eq!(style(OwnedValue::from(1u32)), Some(Theme::Dark));
+            assert_eq!(style(OwnedValue::from(2u32)), Some(Theme::Light));
+            assert_eq!(style(OwnedValue::from(0u32)), None);
+            assert_eq!(style(OwnedValue::from(7u32)), None);
+            assert_eq!(style(OwnedValue::from(true)), None);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -52,12 +114,16 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
 
+    use eframe::egui::Theme;
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_ListW,
     };
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, ShellExecuteW};
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_Documents, FOLDERID_RoamingAppData, SHGetKnownFolderPath, ShellExecuteW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
+    use windows_sys::core::GUID;
 
     fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
         s.as_ref().encode_wide().chain([0]).collect()
@@ -77,11 +143,20 @@ mod imp {
 
     /// The documents folder, wherever it was moved to (OneDrive does that).
     pub fn documents_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_Documents)
+    }
+
+    /// Where programs keep their settings: `AppData\Roaming`.
+    pub fn config_dir() -> Option<PathBuf> {
+        known_folder(&FOLDERID_RoamingAppData)
+    }
+
+    fn known_folder(id: &GUID) -> Option<PathBuf> {
         let mut path = null_mut();
         // SAFETY: on success `path` is a NUL-terminated string; it is copied
         // and freed here, as the function asks for in either case.
         unsafe {
-            let result = SHGetKnownFolderPath(&FOLDERID_Documents, 0, null_mut(), &mut path);
+            let result = SHGetKnownFolderPath(id, 0, null_mut(), &mut path);
             let dir = (result >= 0).then(|| {
                 let len = (0..).take_while(|&i| *path.add(i) != 0).count();
                 PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len)))
@@ -91,10 +166,14 @@ mod imp {
         }
     }
 
-    /// The font Windows uses.
-    pub fn font_file() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(r"Fonts\segoeui.ttf"))
+    /// The font Windows uses, in its regular or semibold weight.
+    pub fn font_file(semibold: bool) -> Option<PathBuf> {
+        let file = if semibold { r"Fonts\seguisb.ttf" } else { r"Fonts\segoeui.ttf" };
+        Some(PathBuf::from(std::env::var_os("SystemRoot")?).join(file))
     }
+
+    /// Windows reports its light or dark style through winit itself.
+    pub fn watch_style(_changed: impl Fn(Option<Theme>) + Send + 'static) {}
 
     pub fn open_folder(dir: &Path) -> io::Result<()> {
         shell_open(dir.as_os_str(), None)
