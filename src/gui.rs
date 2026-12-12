@@ -51,6 +51,8 @@ pub struct Palette {
     pub selection: Color32,
     pub temperature: Color32,
     pub humidity: Color32,
+    /// Where water came into the air (airing is marked `positive`).
+    pub moist: Color32,
     pub positive: Color32,
     pub negative: Color32,
     pub warning: Color32,
@@ -80,6 +82,7 @@ pub const LIGHT: Palette = Palette {
     selection: rgb(0xd7e0db),
     temperature: rgb(0xc2410c),
     humidity: rgb(0x1f6fb2),
+    moist: rgb(0x9333ea),
     positive: rgb(0x1e7b4f),
     negative: rgb(0xc4242a),
     warning: rgb(0xa86f0c),
@@ -104,6 +107,7 @@ pub const DARK: Palette = Palette {
     selection: rgb(0x34403a),
     temperature: rgb(0xf0874a),
     humidity: rgb(0x5aa7e6),
+    moist: rgb(0xc084fc),
     positive: rgb(0x4cc488),
     negative: rgb(0xf0707a),
     warning: rgb(0xe8b04a),
@@ -533,12 +537,12 @@ impl<P: Read + Write + 'static> App<P> {
         self.measurements = store::list(&self.dir);
         let keep = path.map(Path::to_path_buf).or_else(|| self.chart.as_ref().map(|c| c.measurement.path.clone()));
         let pick = keep.and_then(|p| self.measurements.iter().find(|m| m.path == p)).or(self.measurements.first());
-        self.chart = pick.cloned().map(Chart::new);
+        self.chart = pick.cloned().map(|m| Chart::new(m, &self.tz));
         self.reset_view = true;
     }
 
     fn select(&mut self, i: usize) {
-        self.chart = Some(Chart::new(self.measurements[i].clone()));
+        self.chart = Some(Chart::new(self.measurements[i].clone(), &self.tz));
         self.page_notice = None;
     }
 
@@ -884,6 +888,9 @@ impl<P: Read + Write + 'static> App<P> {
                 );
                 if buttons && !beside {
                     ui.horizontal_wrapped(|ui| action = actions(ui, false));
+                }
+                if let Some(text) = chart.advice() {
+                    notice(ui, &Notice { tone: Tone::Info, text });
                 }
                 ui.add_space(12.0);
                 chart.show(ui, &self.tz, std::mem::take(&mut self.reset_view), p);
@@ -1588,6 +1595,89 @@ mod tests {
         assert_eq!(rig.harness.get_all_by_label("Keller").count(), 2);
     }
 
+    /// A saved measurement of `days` days with a reading every `interval` s from
+    /// 9.3.2026, 0:00 UTC: 20 °C and 50 %, the window open from 7:00 to 7:30
+    /// and cooking at 18:00, after which the air dries slowly.
+    fn daily(rig: &mut Rig, days: i64, interval: i64) {
+        let start = date(2026, 3, 9).at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).unwrap().timestamp();
+        let mut csv = String::from("time,temperature_C,humidity_percent\n");
+        for i in 0..days * 86_400 / interval {
+            let t = start + jiff::SignedDuration::from_secs(i * interval);
+            let (temp, humidity) = match i * interval % 86_400 / 60 {
+                420..450 => (18.0, 38.0),
+                m @ 1080.. => (20.0, (72 - 2 * (m - 1080) / 30).max(50) as f64),
+                _ => (20.0, 50.0),
+            };
+            csv += &format!("{},{temp:.1},{humidity:.1}\n", t.to_zoned_datetime(TimeZone::UTC).strftime("%FT%T%:z"));
+        }
+        std::fs::create_dir_all(rig.folder()).unwrap();
+        std::fs::write(rig.folder().join("Wohnzimmer.csv"), csv).unwrap();
+        rig.harness.state_mut().refresh(None);
+        rig.harness.run_ok();
+    }
+
+    /// Whether the node labelled `key` beside the humidity title runs into its figures.
+    fn overlaps_figures(rig: &Rig, key: &str) -> bool {
+        let key = rig.harness.get_by_label(key).rect();
+        ["Tiefstwert", "Mittelwert", "Höchstwert", "über 70 %", "über 80 %"]
+            .into_iter()
+            .flat_map(|figure| rig.harness.get_all_by_label_contains(figure))
+            .any(|figure| figure.rect().intersects(key))
+    }
+
+    #[test]
+    fn a_measurement_shows_airing_moisture_and_damp_hours() {
+        let mut rig = rig(holding(&[]), "air");
+        daily(&mut rig, 10, 1800);
+        rig.harness.get_by_label("gelüftet?");
+        rig.harness.get_by_label("Feuchte kam dazu");
+        // above 70 % only at 18:00, half an hour a day
+        rig.harness.get_by_label("über 70 %\n5 Stunden");
+        rig.harness.get_by_label("über 80 %\nnie");
+        rig.harness.get_by_label_contains("Feuchte kam meist gegen 18 Uhr dazu");
+        assert!(!overlaps_figures(&rig, "Feuchte kam dazu"));
+        assert!(rig.harness.query_by_label_contains("nur bei einem Takt bis 30 Minuten").is_none());
+        assert!(rig.fake.get().received.is_empty(), "the logger is not touched");
+    }
+
+    #[test]
+    fn the_tooltip_tells_water_dew_point_and_jumps() {
+        let mut rig = rig(holding(&[]), "tooltip");
+        daily(&mut rig, 2, 1800);
+        // across the humidity chart, a little below its figures
+        let rect = rig.harness.get_by_label_contains("über 70 %").rect();
+        let page = rig.harness.get_by_label("Luftfeuchte").rect();
+        let mut seen = Vec::new();
+        // the tooltip shows the reading nearest to the pointer, so twice: high and low
+        for (x, y) in (page.left() as i32..rect.right() as i32).step_by(4).flat_map(|x| [(x, 40.0), (x, 120.0)]) {
+            rig.harness.hover_at(egui::pos2(x as f32, rect.bottom() + y));
+            rig.harness.run_ok();
+            seen.extend(
+                rig.harness
+                    .query_all_by_label_contains("g/m³ Wasser")
+                    .map(|n| n.accesskit_node().value().unwrap_or_default()),
+            );
+        }
+        // 7:00: 18 °C and 38 %, half an hour after 20 °C and 50 %
+        let aired = "Mo 9.3.2026, 7:00\n18,0 °C   38,0 %\n5,8 g/m³ Wasser · Taupunkt 3,5 °C\n\
+                     Gelüftet? 2,8 g/m³ weniger Wasser in 30 Minuten";
+        assert!(seen.iter().any(|s| s == aired), "{seen:?}");
+        assert!(seen.iter().any(|s| s.contains("\nFeuchte kam dazu: 3,8 g/m³ mehr in 30 Minuten")), "{seen:?}");
+        assert!(seen.iter().any(|s| s.ends_with("8,6 g/m³ Wasser · Taupunkt 9,3 °C")), "{seen:?}");
+    }
+
+    #[test]
+    fn hourly_readings_mark_no_airing_and_say_why() {
+        let mut rig = rig(holding(&[]), "hourly");
+        daily(&mut rig, 10, 3600);
+        let note = "Lüften markiert das Programm nur bei einem Takt bis 30 Minuten.";
+        assert!(!overlaps_figures(&rig, note));
+        assert!(rig.harness.query_by_label("gelüftet?").is_none());
+        assert!(rig.harness.query_by_label_contains("Feuchte kam meist").is_none());
+        // the hours are counted all the same
+        rig.harness.get_by_label("über 70 %\n10 Stunden");
+    }
+
     /// The contrast ratio of two colours as WCAG defines it.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let luminance = |c: Color32| {
@@ -1620,6 +1710,10 @@ mod tests {
             // graphics need 3 : 1: the lamp in the sidebar, the edges of messages
             for fg in [p.positive, p.warning, p.negative] {
                 assert!(contrast(fg, p.frame) >= 3.0, "{theme}: {fg:?}: {:.2}", contrast(fg, p.frame));
+            }
+            // and the marks of airing and moisture on the chart
+            for fg in [p.positive, p.moist] {
+                assert!(contrast(fg, p.sheet) >= 3.0, "{theme}: {fg:?}: {:.2}", contrast(fg, p.sheet));
             }
         }
     }

@@ -59,7 +59,8 @@ command line.
   unplugged, so that no click reads the new measurement and so ends it.
 - **Gespeicherte Messungen** lists the saved CSV files. Temperature and humidity are shown as two charts that zoom
   and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean and highest value
-  of what is visible. A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file, as it is
+  of what is visible. The humidity chart also marks airing and moisture and counts the time above 70 and 80 %
+  (see [What the readings tell](#what-the-readings-tell)). A chart can be opened in LibreOffice Calc or saved as a PNG next to its CSV file, as it is
   shown (dark in the dark theme).
 - **Darstellung** (bottom left) chooses light, dark or **Automatisch**, which follows the desktop: on Linux through
   the XDG desktop portal, also when the desktop switches while the window is open; on Windows from the system's
@@ -75,6 +76,30 @@ To have it in the application menu on Linux, with its icon:
 install -Dm644 packaging/dl120th.desktop ~/.local/share/applications/dl120th.desktop
 install -Dm644 packaging/dl120th.svg ~/.local/share/icons/hicolor/scalable/apps/dl120th.svg
 ```
+
+## What the readings tell
+
+The window derives from temperature and relative humidity what a reading alone does not show. All of it is
+looking back at a measurement: the logger shows nothing while it measures, and reading it ends the measurement.
+
+- **Water in the air** (g/m³) and the **dew point**, from temperature and humidity with the Magnus formula
+  (coefficients of the WMO guide), in the tooltip of every reading. Unlike relative humidity, the water in the air
+  does not change when a room is only heated or cools down; it changes when water comes in or goes out.
+- **gelüftet?** (green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
+  mostly means a window was open. The readings drift far less than that (0.07 g/m³ over a week in an empty room).
+- **Feuchte kam dazu** (purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes. Within 6 hours after
+  an airing a rise only counts above the level before the airing; otherwise it is just the air coming back.
+- Both compare each reading with the one 30 minutes before it, and a run of such readings is marked once. With an
+  interval over 30 minutes nothing is marked, and the window says so.
+- **über 70 %** and **über 80 %**: how long the visible readings were above that relative humidity, with the limits
+  of the German Umweltbundesamt's guide on mould (2024): 70 to 80 % at a surface over a longer time is enough for
+  mould to grow, from 80 % many species grow.
+- **Advice**: if a measurement covers a week or more and water came in at least five times without airing within
+  two hours after it, and a third of those times fall within an hour of the same hour of the day, the window names
+  that hour and advises airing for 5 to 10 minutes then (as the Umweltbundesamt advises after cooking or showering).
+
+Sources: Umweltbundesamt, *Leitfaden zur Vorbeugung, Erfassung und Sanierung von Schimmelbefall in Gebäuden*
+(April 2024) and its page *Wie lüfte ich richtig?*; DIN 4108-2 for the reference room (20 °C, 50 %).
 
 ## Command line
 
@@ -165,6 +190,14 @@ Pitfalls found on a real unit:
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
 - The window is German only.
+- Airing shows only while the air outside is drier than inside, so mostly in the heating season; in summer few
+  airings are marked. Airing for a few minutes can fall between two readings 30 minutes apart; 10 minutes catch
+  more of them, with the memory full after 111 days. The marks name no cause: water coming in can be cooking, a
+  shower, washing, people or, in summer, damp air from outside. Heating is not marked.
+- The time above 70 and 80 % is of the air at the logger. A cold wall or a corner is damper than the room air,
+  so the time is a lower bound for the wall. The sensor's humidity is accurate to ±3 % (vendor manual).
+- The window does not forecast: it knows neither the weather nor the air outside. The alarm LED with humidity
+  limits, which could tell when to air while measuring, has not been tried on a unit.
 - On Linux, "Automatisch" needs a desktop portal that reports the colour scheme (KDE and GNOME do); without one the
   window is light.
 - On a computer without a graphics driver (a virtual machine, for example) Windows draws the window on the processor:

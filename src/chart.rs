@@ -1,12 +1,15 @@
 //! The two charts of a measurement (temperature and humidity on one time
 //! axis) and the German formats the window shows numbers and times in.
 
-use eframe::egui::{self, Color32, Id, RichText, Ui};
-use egui_plot::{GridInput, GridMark, HoverPosition, Line, Plot, PlotPoint, PlotPoints, Points};
+use eframe::egui::{self, Color32, FontId, Id, RichText, Ui};
+use egui_plot::{
+    GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, MarkerShape, Plot, PlotPoint, PlotPoints, Points,
+};
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ToSpan, ZonedDateTime};
 
+use crate::air::{self, Jump, Kind};
 use crate::gui::{Palette, semibold};
 use crate::store::Measurement;
 
@@ -287,16 +290,37 @@ struct Series {
     points: Vec<PlotPoint>,
 }
 
+/// The relative humidity the charts mark, with what it means: the
+/// Umweltbundesamt's limits for mould at a surface over a longer time.
+const DAMP: [(f64, &str); 2] = [
+    (
+        70.0,
+        "So lange war die Luft feuchter als 70 %. Hält das über Tage an, kann an kühlen Wänden, in Ecken und \
+            hinter Schränken Schimmel wachsen (Umweltbundesamt).",
+    ),
+    (
+        80.0,
+        "So lange war die Luft feuchter als 80 %. Ab da wachsen an einer Wand viele Schimmelpilze \
+            (Umweltbundesamt).",
+    ),
+];
+
 /// A saved measurement as two charts that zoom and move together.
 pub struct Chart {
     pub measurement: Measurement,
     series: [Series; 2],
+    /// Grams of water in a cubic metre of air, per reading.
+    water: Vec<f64>,
+    /// When the water in the air jumped, in the order of the readings.
+    jumps: Vec<Jump>,
+    /// The hour of the day water came in most often without airing after it.
+    moist_hour: Option<i8>,
     /// The time range shown, in Unix seconds, as of the last frame.
     view: Option<(f64, f64)>,
 }
 
 impl Chart {
-    pub fn new(measurement: Measurement) -> Self {
+    pub fn new(measurement: Measurement, tz: &TimeZone) -> Self {
         let points = |value: fn(&crate::store::Reading) -> f64| {
             measurement.readings.iter().map(|r| PlotPoint::new(r.time.as_second() as f64, value(r))).collect()
         };
@@ -305,13 +329,40 @@ impl Chart {
             Series { name: "Temperatur", unit, color: |p| p.temperature, points: points(|r| r.temp) },
             Series { name: "Luftfeuchte", unit: "%", color: |p| p.humidity, points: points(|r| r.humidity) },
         ];
-        Self { measurement, series, view: None }
+        let celsius = |t: f64| if measurement.fahrenheit { (t - 32.0) * 5.0 / 9.0 } else { t };
+        let water: Vec<f64> = measurement.readings.iter().map(|r| air::water(celsius(r.temp), r.humidity)).collect();
+        let r = &measurement.readings;
+        let interval = r.get(1).map_or(0, |second| (second.time - r[0].time).as_secs());
+        let jumps = air::jumps(&water, interval);
+        let times: Vec<Timestamp> = r.iter().map(|r| r.time).collect();
+        let moist_hour = air::moist_hour(&times, &jumps, interval, tz);
+        Self { measurement, series, water, jumps, moist_hour, view: None }
     }
 
     /// Seconds between two readings; `None` for a single reading.
     pub fn interval(&self) -> Option<i64> {
         let r = &self.measurement.readings;
         (r.len() > 1).then(|| (r[1].time - r[0].time).as_secs())
+    }
+
+    /// What to do about the water that comes in at the same time most days.
+    pub fn advice(&self) -> Option<String> {
+        self.moist_hour.map(|h| {
+            format!(
+                "Feuchte kam meist gegen {h} Uhr dazu, ohne dass danach gelüftet wurde. \
+                 Dann am besten gleich 5 bis 10 Minuten lüften."
+            )
+        })
+    }
+
+    /// The dew point of a reading in the unit of the measurement.
+    fn dew_point(&self, i: usize) -> f64 {
+        let r = self.measurement.readings[i];
+        if self.measurement.fahrenheit {
+            air::dew_point((r.temp - 32.0) * 5.0 / 9.0, r.humidity) * 9.0 / 5.0 + 32.0
+        } else {
+            air::dew_point(r.temp, r.humidity)
+        }
     }
 
     /// The two charts in the space that is left in `ui`, one above the other
@@ -326,10 +377,12 @@ impl Chart {
         let link = Id::unique(("chart", &self.measurement.path));
         const GAP: f32 = 32.0;
         let height = ((ui.available_height() - GAP) / 2.0).max(150.0);
-        let readings = &self.measurement.readings;
-        let unit = self.series[0].unit;
+        let this = &*self;
+        let readings = &this.measurement.readings;
+        let unit = this.series[0].unit;
+        let interval = this.interval();
         let mut shown = view;
-        for (i, series) in self.series.iter().enumerate() {
+        for (i, series) in this.series.iter().enumerate() {
             let bottom = i == 1;
             let color = (series.color)(p);
             if bottom {
@@ -339,24 +392,68 @@ impl Chart {
             }
             ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
                 ui.set_height(height);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(series.name).color(color).size(20.0).family(semibold()));
+                // the figures, left to right: the label small above its value, as one text
+                let in_view = visible(&series.points, view);
+                let mut figures: Vec<(egui::text::LayoutJob, Option<&str>)> = Vec::new();
+                let mut figure = |label: &str, value: String, hint| {
+                    let mut job = egui::text::LayoutJob { halign: egui::Align::RIGHT, ..Default::default() };
+                    let font = |size| egui::TextFormat::simple(egui::FontId::proportional(size), p.muted);
+                    job.append(&format!("{label}\n"), 0.0, font(15.0));
+                    job.append(&value, 0.0, egui::TextFormat { color: p.text, ..font(24.0) });
+                    figures.push((job, hint));
+                };
+                if let Some((lo, hi, mean)) = stats(in_view) {
+                    for (label, v) in [("Tiefstwert", lo), ("Mittelwert", mean), ("Höchstwert", hi)] {
+                        figure(label, format!("{} {}", decimal(v, 1), series.unit), None);
+                    }
+                    if let (true, Some(secs)) = (bottom, interval) {
+                        for (limit, hint) in DAMP {
+                            let n = in_view.iter().filter(|p| p.y > limit).count() as i64;
+                            let time = if n == 0 { "nie".into() } else { duration(n * secs) };
+                            figure(&format!("über {limit} %"), time, Some(hint));
+                        }
+                    }
+                }
+                const SPACE: f32 = 32.0;
+                let width: f32 = figures.iter().map(|(job, _)| ui.painter().layout_job(job.clone()).size().x).sum();
+                let wanted = width + SPACE * figures.len() as f32;
+                let show_figures = |ui: &mut Ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some((lo, hi, mean)) = stats(visible(&series.points, view)) {
-                            ui.spacing_mut().item_spacing.x = 32.0;
-                            for (label, v) in [("Höchstwert", hi), ("Mittelwert", mean), ("Tiefstwert", lo)] {
-                                // the label small above its value, as one text
-                                let mut figure =
-                                    egui::text::LayoutJob { halign: egui::Align::RIGHT, ..Default::default() };
-                                let font = |size| egui::TextFormat::simple(egui::FontId::proportional(size), p.muted);
-                                figure.append(&format!("{label}\n"), 0.0, font(15.0));
-                                let value = format!("{} {}", decimal(v, 1), series.unit);
-                                figure.append(&value, 0.0, egui::TextFormat { color: p.text, ..font(24.0) });
-                                ui.label(figure);
+                        ui.spacing_mut().item_spacing.x = SPACE;
+                        for (job, hint) in figures.iter().rev() {
+                            let label = ui.label(job.clone());
+                            if let Some(hint) = hint {
+                                label.on_hover_text(*hint);
                             }
                         }
                     });
-                });
+                };
+                // beside the title with the keys below it; when the chart is too narrow
+                // for that, the keys beside the title and the figures below, to keep height
+                let title = RichText::new(series.name).color(color).size(20.0).family(semibold());
+                let title_width =
+                    ui.painter().layout_no_wrap(title.text().into(), FontId::new(20.0, semibold()), color).size().x;
+                let left = if bottom { title_width.max(this.keys_width(ui)) } else { title_width };
+                if left + wanted <= ui.available_width() {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(title);
+                            if bottom {
+                                this.keys(ui, p);
+                            }
+                        });
+                        show_figures(ui);
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(title);
+                        if bottom {
+                            ui.add_space(16.0);
+                            this.keys(ui, p);
+                        }
+                    });
+                    ui.horizontal(show_figures);
+                }
                 let tz_grid = tz.clone();
                 let tz_label = tz.clone();
                 let plot = Plot::new(series.name)
@@ -390,11 +487,23 @@ impl Chart {
                             i => i,
                         };
                         let r = readings[i];
+                        let jump = match this.jumps.binary_search_by_key(&i, |j| j.at) {
+                            Ok(j) => {
+                                let change = decimal(this.jumps[j].change.abs(), 1);
+                                match this.jumps[j].kind {
+                                    Kind::Aired => format!("\nGelüftet? {change} g/m³ weniger Wasser in 30 Minuten"),
+                                    Kind::Moister => format!("\nFeuchte kam dazu: {change} g/m³ mehr in 30 Minuten"),
+                                }
+                            }
+                            Err(_) => String::new(),
+                        };
                         Some(format!(
-                            "{}\n{} {unit}   {} %",
+                            "{}\n{} {unit}   {} %\n{} g/m³ Wasser · Taupunkt {} {unit}{jump}",
                             day_time(&local(r.time, tz)),
                             decimal(r.temp, 1),
-                            decimal(r.humidity, 1)
+                            decimal(r.humidity, 1),
+                            decimal(this.water[i], 1),
+                            decimal(this.dew_point(i), 1),
                         ))
                     });
                 let response = plot.show(ui, |plot| {
@@ -426,12 +535,88 @@ impl Chart {
                             Points::new(series.name, PlotPoints::Borrowed(&series.points)).color(color).radius(3.0),
                         );
                     }
+                    if bottom {
+                        for (limit, _) in DAMP {
+                            let dashed = LineStyle::Dashed { length: 6.0 };
+                            plot.hline(HLine::new(format!("{limit} %"), limit).color(p.muted).style(dashed));
+                        }
+                        for (kind, shape, color) in
+                            [(Kind::Aired, MarkerShape::Down, p.positive), (Kind::Moister, MarkerShape::Up, p.moist)]
+                        {
+                            let at: Vec<PlotPoint> =
+                                this.jumps.iter().filter(|j| j.kind == kind).map(|j| series.points[j.at]).collect();
+                            plot.points(
+                                Points::new(series.name, PlotPoints::Owned(at)).shape(shape).color(color).radius(6.0),
+                            );
+                        }
+                    }
                 });
                 let b = response.transform.bounds();
                 shown = (b.min()[0], b.max()[0]);
             });
         }
         self.view = Some(shown);
+    }
+
+    /// The text beside the humidity title when there are no marks for the interval.
+    const NO_MARKS: &str = "Lüften markiert das Programm nur bei einem Takt bis 30 Minuten.";
+    /// The keys of the marks: pointing up, text, what it means.
+    const MARKS: [(bool, &str, &str); 2] = [
+        (
+            false,
+            "gelüftet?",
+            "Die Wassermenge in der Luft fiel in einer halben Stunde um mindestens 0,5 g/m³. Meist war ein Fenster \
+             offen. Das zeigt sich nur, wenn die Luft draußen trockener ist, also vor allem in der Heizzeit; kurzes \
+             Lüften kann zwischen zwei Messwerte fallen.",
+        ),
+        (
+            true,
+            "Feuchte kam dazu",
+            "Die Wassermenge in der Luft stieg in einer halben Stunde um mindestens 0,5 g/m³: Kochen, Duschen, \
+             Wäsche, Besuch, im Sommer auch feuchte Luft von draußen.",
+        ),
+    ];
+
+    /// Whether readings are too far apart for marks (see `air::jumps`).
+    fn no_marks(&self) -> bool {
+        self.interval().is_some_and(|i| i > air::WINDOW)
+    }
+
+    /// The width `keys` takes in `ui`.
+    fn keys_width(&self, ui: &Ui) -> f32 {
+        let text = |t: &str| ui.painter().layout_no_wrap(t.into(), FontId::proportional(15.0), Color32::WHITE).size().x;
+        let spacing = ui.spacing().item_spacing.x;
+        if self.no_marks() {
+            text(Self::NO_MARKS)
+        } else if self.jumps.is_empty() {
+            0.0
+        } else {
+            Self::MARKS.iter().map(|(_, t, _)| 12.0 + text(t) + 12.0 + 3.0 * spacing).sum()
+        }
+    }
+
+    /// What the marks on the humidity chart mean, or why there are none.
+    fn keys(&self, ui: &mut Ui, p: &Palette) {
+        if self.no_marks() {
+            ui.label(RichText::new(Self::NO_MARKS).size(15.0).color(p.muted));
+            return;
+        }
+        if self.jumps.is_empty() {
+            return;
+        }
+        ui.horizontal(|ui| {
+            for (up, text, hint) in Self::MARKS {
+                let color = if up { p.moist } else { p.positive };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                let (c, h) = (rect.center(), 6.0);
+                let tip = if up { -h } else { h };
+                let corners =
+                    vec![c + egui::vec2(-h, -tip * 0.8), c + egui::vec2(h, -tip * 0.8), c + egui::vec2(0.0, tip)];
+                ui.painter().add(egui::Shape::convex_polygon(corners, color, egui::Stroke::NONE));
+                ui.label(RichText::new(text).size(15.0).color(p.muted)).on_hover_text(hint);
+                ui.add_space(12.0);
+            }
+        });
     }
 }
 
