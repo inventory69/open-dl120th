@@ -1,7 +1,7 @@
-# dl120th
+# open-dl120th
 
-A program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The vendor
-software only ever ran on old Windows versions; this replaces it.
+A free program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The
+vendor software only ever ran on old Windows versions; this replaces it. The program itself is called `dl120th`.
 
 Status: early. A window (German or English) and a command line read the logger's settings and all readings and start a
 new measurement.
