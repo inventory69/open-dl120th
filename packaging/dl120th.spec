@@ -1,6 +1,6 @@
 # Built by packaging/rpm.sh, which also makes the two sources.
 Name:           dl120th
-Version:        0.1.1
+Version:        0.2.0
 Release:        0
 Summary:        Read and start the Voltcraft DL-120TH temperature and humidity logger
 # no license chosen yet

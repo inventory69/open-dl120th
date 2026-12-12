@@ -16,7 +16,7 @@ rule, the menu entry and the icon:
 
 ```sh
 packaging/rpm.sh
-sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.1.1-0.x86_64.rpm
+sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/dl120th-0.2.0-0.x86_64.rpm
 ```
 
 On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit with the same files (needs
@@ -24,7 +24,7 @@ On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit wit
 
 ```sh
 cd packaging/arch && makepkg
-sudo pacman -U dl120th-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U dl120th-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Plug the logger in again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked`
@@ -33,7 +33,7 @@ puts the program into `~/.cargo/bin`; the menu entry and the udev rule are then 
 ### Windows
 
 `packaging/windows/build.sh` builds a setup of the last commit in a container (needs Docker):
-`target/windows/dl120th-0.1.1-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry
+`target/windows/dl120th-0.2.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry
 "Datenlogger" in the start menu and the driver package for the logger, and can be removed in the Windows settings;
 the saved measurements stay. The setup is not signed, so Windows warns before it runs.
 

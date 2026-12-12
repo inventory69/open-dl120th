@@ -1,6 +1,6 @@
 # Builds the last commit of this repository: cd packaging/arch && makepkg
 pkgname=dl120th
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Read and start the Voltcraft DL-120TH temperature and humidity logger'
 arch=(x86_64)
