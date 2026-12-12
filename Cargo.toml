@@ -2,6 +2,7 @@
 name = "dl120th"
 version = "0.3.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 eframe = "0.38"

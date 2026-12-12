@@ -3,8 +3,7 @@ Name:           dl120th
 Version:        0.3.0
 Release:        0
 Summary:        Read and start the Voltcraft DL-120TH temperature and humidity logger
-# no license chosen yet
-License:        LicenseRef-Proprietary
+License:        MIT OR Apache-2.0
 Source0:        %{name}-%{version}.tar.gz
 Source1:        vendor.tar.zst
 BuildRequires:  cargo-packaging
@@ -38,6 +37,7 @@ install -Dm644 packaging/%{name}.svg %{buildroot}%{_datadir}/icons/hicolor/scala
 %{cargo_test} --locked
 
 %files
+%license LICENSE-MIT LICENSE-APACHE
 %doc README.md
 %{_bindir}/%{name}
 %{_udevrulesdir}/70-%{name}.rules
