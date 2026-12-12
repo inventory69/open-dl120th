@@ -37,7 +37,7 @@ install -Dm644 packaging/%{name}.svg %{buildroot}%{_datadir}/icons/hicolor/scala
 %{cargo_test} --locked
 
 %files
-%license LICENSE-MIT LICENSE-APACHE
+%license LICENSE-MIT LICENSE-APACHE THIRD-PARTY-LICENSES.txt
 %doc README.md
 %{_bindir}/%{name}
 %{_udevrulesdir}/70-%{name}.rules

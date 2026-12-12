@@ -404,4 +404,33 @@ mod tests {
             assert!(run(&args(line), no_tz, never).unwrap().is_err(), "{line}");
         }
     }
+
+    #[test]
+    fn the_third_party_licenses_follow_the_dependencies() {
+        // when this fails, write the file again with cargo-about (README, Development)
+        let listed: Vec<(&str, &str)> = include_str!("../THIRD-PARTY-LICENSES.txt")
+            .lines()
+            .filter_map(|l| l.strip_prefix("- ")?.split_once(' '))
+            .collect();
+        assert!(listed.len() > 100, "{} crates", listed.len());
+        // every crate as the lock file has it, so an update or a removal shows
+        let lock = include_str!("../Cargo.lock");
+        for (name, version) in &listed {
+            let entry = format!("\nname = \"{name}\"\nversion = \"{version}\"\n");
+            assert!(lock.contains(&entry), "{name} {version} is not in Cargo.lock");
+        }
+        // and every direct dependency, so a new one shows (the lock file also
+        // holds crates that are never built, so it cannot be compared whole)
+        let mut in_dependencies = false;
+        for line in include_str!("../Cargo.toml").lines() {
+            if line.starts_with('[') {
+                in_dependencies = line.ends_with("dependencies]");
+            } else if let Some((name, _)) = line.split_once(" = ")
+                && in_dependencies
+                && line.starts_with(|c: char| c.is_ascii_alphabetic())
+            {
+                assert!(listed.iter().any(|&(n, _)| n == name), "{name} is missing");
+            }
+        }
+    }
 }

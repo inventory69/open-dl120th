@@ -43,7 +43,7 @@ brings along, on every USB port. Windows accepts only signed packages, so `drive
 certificate that is deleted again, with its key, as soon as the package is installed. No other tool (Zadig) is needed.
 
 There are two programs in `C:\Program Files\dl120th`: `Datenlogger.exe` opens the window, `dl120th.exe` is the
-command line.
+command line. The license texts are there too.
 
 ## Window
 
@@ -234,12 +234,24 @@ The window tests use [egui_kittest](https://crates.io/crates/egui_kittest) throu
 GPU; they check behaviour, not pixels. A test checks the contrast of both colour palettes instead: every text colour
 reaches 4.5 : 1 on the surfaces it is used on, lines and marks 3 : 1.
 
+`THIRD-PARTY-LICENSES.txt` is written by [cargo-about](https://github.com/EmbarkStudios/cargo-about), for the crates of
+all platforms. A test fails when it names a crate in a version `Cargo.lock` does not hold, or lacks a direct
+dependency. After a change to the dependencies or their features:
+
+```sh
+cargo about generate --locked -c packaging/about.toml -o THIRD-PARTY-LICENSES.txt packaging/about.hbs
+```
+
 ## License
 
 Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your
 option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work
 by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or
 conditions.
+
+The program is built from Rust crates under their own licenses (MIT, Apache-2.0 and others), and the window carries
+fonts under the SIL Open Font License and the Ubuntu Font Licence. Their texts are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), which every package installs.
 
 ## Credits
 

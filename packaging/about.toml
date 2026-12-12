@@ -1,0 +1,19 @@
+# cargo-about writes THIRD-PARTY-LICENSES.txt from this (see README, Development).
+# It covers the crates of all platforms and of the tests, so that a test can
+# check it against Cargo.lock without knowing which are built where.
+# The program itself (publish = false) is left out.
+# Where a crate offers a choice, the first license listed here is taken.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Zlib",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+private = { ignore = true }
