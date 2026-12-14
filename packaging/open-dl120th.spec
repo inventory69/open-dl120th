@@ -4,6 +4,7 @@ Version:        0.4.0
 Release:        0
 Summary:        Read and start the Voltcraft DL-120TH temperature and humidity logger
 License:        MIT OR Apache-2.0
+URL:            https://github.com/inventory69/open-dl120th
 Source0:        %{name}-%{version}.tar.gz
 Source1:        vendor.tar.zst
 BuildRequires:  cargo-packaging

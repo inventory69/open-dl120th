@@ -4,29 +4,29 @@ A free program for the **Voltcraft DL-120TH** USB temperature and humidity data 
 vendor software only ever ran on old Windows versions; this replaces it. The program itself is called `dl120th`.
 
 Status: works on Linux and Windows, tested with one logger. A window (German or English) and a command line read the
-logger's settings and all readings, start a new measurement and show temperature and humidity as charts. There are no
-prebuilt packages yet; the scripts below build them from the source.
+logger's settings and all readings, start a new measurement and show temperature and humidity as charts.
+
+![The window with a week of readings from a living room: heating, airing and cooking](docs/window.png)
 
 ## Install
 
+The [latest release](https://github.com/inventory69/open-dl120th/releases/latest) has packages for openSUSE
+Tumbleweed, Arch Linux and Windows. The scripts below also build them from the source.
+
 ### Linux
 
-On openSUSE Tumbleweed, `packaging/rpm.sh` builds an RPM of the last commit in a Tumbleweed container (needs
-Docker; the build itself runs offline from vendored crates and runs the tests). The RPM holds the program, the udev
-rule, the menu entry and the icon:
+The RPM for openSUSE Tumbleweed and the package for Arch Linux hold the program, the udev rule, the menu entry and the
+icon:
 
 ```sh
-packaging/rpm.sh
-sudo zypper in --allow-unsigned-rpm target/rpm/x86_64/open-dl120th-0.4.0-0.x86_64.rpm
+sudo zypper in --allow-unsigned-rpm ./open-dl120th-0.4.0-0.x86_64.rpm    # openSUSE Tumbleweed
+sudo pacman -U open-dl120th-0.4.0-1-x86_64.pkg.tar.zst                    # Arch Linux
 ```
 
-On Arch Linux, `packaging/arch/PKGBUILD` builds a package of the last commit with the same files (needs
-`base-devel`; the build runs the tests):
-
-```sh
-cd packaging/arch && makepkg
-sudo pacman -U open-dl120th-0.4.0-1-x86_64.pkg.tar.zst
-```
+To build them: `packaging/rpm.sh` builds the RPM of the last commit in a Tumbleweed container (needs Docker; the
+build itself runs offline from vendored crates and runs the tests) into `target/rpm/x86_64/`, and
+`cd packaging/arch && makepkg` builds the Arch package of the last commit next to the `PKGBUILD` (needs `base-devel`;
+the build runs the tests).
 
 Both packages replace the package `dl120th` of earlier versions (pacman asks before it removes it). Plug the logger in
 again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked` puts the program into
@@ -34,8 +34,8 @@ again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --pa
 
 ### Windows
 
-`packaging/windows/build.sh` builds a setup of the last commit in a container (needs Docker):
-`target/windows/open-dl120th-0.4.0-setup.exe`, for 64-bit Windows 10 and 11. It installs the program, its entry "Data
+The setup `open-dl120th-0.4.0-setup.exe` is for 64-bit Windows 10 and 11; `packaging/windows/build.sh` builds it
+from the last commit in a container (needs Docker) into `target/windows/`. It installs the program, its entry "Data
 Logger" ("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, also over an
 earlier version, and can be removed in the Windows settings; the saved measurements stay. The setup speaks the language
 of Windows, German or English. It is not signed, so Windows warns before it runs.

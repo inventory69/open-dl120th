@@ -3,6 +3,7 @@ pkgname=open-dl120th
 pkgver=0.4.0
 pkgrel=1
 pkgdesc='Read and start the Voltcraft DL-120TH temperature and humidity logger'
+url='https://github.com/inventory69/open-dl120th'
 arch=(x86_64)
 license=('MIT OR Apache-2.0')
 depends=(gcc-libs glibc)
