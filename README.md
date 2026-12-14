@@ -1,10 +1,11 @@
 # open-dl120th
 
 A free program for the **Voltcraft DL-120TH** USB temperature and humidity data logger, for Linux and Windows. The
-vendor software only ever ran on old Windows versions; this replaces it. The program itself is called `dl120th`.
+vendor software came on a CD for Windows 98 to Vista and is no longer offered; this replaces it. The command is
+`dl120th`; in the menu and the window title the program is called "Data Logger" ("Datenlogger" on a German system).
 
 Status: works on Linux and Windows, tested with one logger. A window (German or English) and a command line read the
-logger's settings and all readings, start a new measurement and show temperature and humidity as charts.
+logger's settings and all readings and start a new measurement; the window shows temperature and humidity as charts.
 
 ![The window with a week of readings from a living room: heating, airing and cooking](docs/window.png)
 
@@ -29,8 +30,8 @@ Plug the logger in again afterwards, so that the udev rule applies to it.
 
 The setup (64-bit) installs the program, its entry "Data Logger" ("Datenlogger" on a German Windows) in the start menu
 and the driver package for the logger, also over an earlier version, and can be removed in the Windows settings; the
-saved measurements stay. The setup speaks the language of Windows, German or English. It is not signed, so Windows
-warns before it runs.
+saved measurements stay. The setup speaks the language of Windows, German or English. It is not signed, so Windows may
+warn before it runs.
 
 The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
 brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
@@ -41,10 +42,10 @@ command line. The license texts are there too.
 
 ### From source
 
-The scripts build the packages of the last commit and run the tests while doing so: `packaging/rpm.sh` in a Tumbleweed
-container (needs Docker; the build itself runs offline from vendored crates) into `target/rpm/x86_64/`,
-`cd packaging/arch && makepkg` next to the `PKGBUILD` (needs `base-devel`), and `packaging/windows/build.sh` in a
-container (needs Docker) into `target/windows/`.
+The scripts build the packages of the last commit: `packaging/rpm.sh` in a Tumbleweed container (needs Docker; the
+build itself runs offline from vendored crates and runs the tests) into `target/rpm/x86_64/`,
+`cd packaging/arch && makepkg` next to the `PKGBUILD` (needs `base-devel`; runs the tests), and
+`packaging/windows/build.sh` in a container (needs Docker) into `target/windows/`.
 
 Elsewhere, `cargo install --path . --locked` (Rust 1.95 or newer) puts the program into `~/.cargo/bin`, which has to
 be in the `PATH` for the menu entry. The menu entry, its icon and the udev rule are then installed by hand, and the
@@ -66,19 +67,20 @@ set decides, on Windows the display language. Numbers and dates follow the langu
 
 - **Fetch readings** (*Messwerte holen*) reads all readings and saves them as CSV in the folder `Data Logger`
   (`Datenlogger` on a German system; if one of the two exists already, that one) inside the documents folder, named
-  after the measurement and its start time. Reading the same readings again saves no second copy; a file
-  is never overwritten. Afterwards the window says that the measurement has ended (unless the memory was full). If
-  the logger holds only its first reading, it names the cause: an interval under 30 s (which the vendor software
-  could set), or else a measurement read before or a flat battery.
+  after the measurement and its start time. Reading the same readings again saves no second copy; a file is never
+  overwritten. Afterwards the window says that the measurement has ended (unless the memory was full or held no
+  readings). If the logger holds only its first reading, it names the cause: an interval under 30 s (which the vendor
+  software could set), or else a measurement read before or a flat battery.
 - **New measurement** (*Neue Messung starten*) asks for a name, the interval (with how long the memory lasts),
-  immediate or button start and the alarm limits. It reads and saves the readings on the logger first, with the file
-  on the disk before the logger is erased, and starts nothing if that fails. Once started, both buttons stay locked
-  until the logger is unplugged, so that no click reads the new measurement and so ends it.
+  immediate or button start, and whether the alarm light flashes outside limits. It reads and saves the readings on
+  the logger first, with the file on the disk before the logger is erased, and starts nothing if that fails. Once
+  started, both buttons stay locked until the logger is unplugged, so that no click reads the new measurement and so
+  ends it.
 - **Saved measurements** (*Gespeicherte Messungen*) lists the saved CSV files. Temperature and humidity are shown as
   two charts that zoom and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean
   and highest value of what is visible. The humidity chart also marks airing and moisture and counts the time above
-  70 and 80 % (see [What the readings tell](#what-the-readings-tell)). A chart can be opened in LibreOffice Calc or
-  saved as a PNG next to its CSV file, as it is shown (dark in the dark theme).
+  70 and 80 % (see [What the readings tell](#what-the-readings-tell)). A measurement can be opened in LibreOffice Calc,
+  and its charts saved as a PNG next to its CSV file, as they are shown (dark in the dark theme).
 - **Appearance** (*Darstellung*, bottom left) chooses light, dark or **Automatic** (*Automatisch*), which follows the
   desktop: on Linux through the XDG desktop portal, also when the desktop switches while the window is open; on
   Windows from the system's setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on
@@ -96,7 +98,7 @@ looking back at a measurement: the logger shows nothing while it measures, and r
   (coefficients of the WMO guide), in the tooltip of every reading. Unlike relative humidity, the water in the air
   does not change when a room is only heated or cools down; it changes when water comes in or goes out.
 - **aired?** (*gelüftet?*, green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
-  mostly means a window was open. The readings drift far less than that (0.07 g/m³ over a week in an empty room).
+  mostly means a window was open. In an empty room the largest such change in a week was 0.07 g/m³.
 - **moisture came in** (*Feuchte kam dazu*, purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes.
   Within 6 hours after an airing a rise only counts above the level before the airing; otherwise it is just the air
   coming back.
@@ -116,12 +118,13 @@ Sources: Umweltbundesamt, *Leitfaden zur Vorbeugung, Erfassung und Sanierung von
 
 ```sh
 dl120th info                  # settings of the plugged-in logger, with the raw 64-byte record; ends a measurement
-dl120th read readings.csv     # all readings as CSV (time with UTC offset, temperature, humidity)
+dl120th read [FILE]           # all readings as CSV (time with UTC offset, temperature, humidity)
 dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
                               # start a new measurement; ERASES the readings on the logger
 ```
 
-- `read` never overwrites a file; it refuses a name that already exists.
+- `read` without a file writes the CSV to standard output. It never overwrites a file; it refuses a name that already
+  exists.
 - `start` checks its arguments before it touches the logger. The interval is one of the values the vendor software
   offered from 30 s up: 30, 60, 300, 600, 1800, 3600, 7200, 10800, 21600, 43200 or 86400 seconds. Alarm limits are
   kept from the logger (or set to defaults if the logger holds none, or limits that are not whole numbers); the LED
