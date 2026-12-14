@@ -11,34 +11,26 @@ logger's settings and all readings, start a new measurement and show temperature
 ## Install
 
 The [latest release](https://github.com/inventory69/open-dl120th/releases/latest) has packages for openSUSE
-Tumbleweed, Arch Linux and Windows. The scripts below also build them from the source.
+Tumbleweed and Arch Linux (x86_64) and a setup for Windows.
 
 ### Linux
 
-The RPM for openSUSE Tumbleweed and the package for Arch Linux hold the program, the udev rule, the menu entry and the
-icon:
+The packages hold the program, the udev rule that lets the logged-in user read the logger without `sudo`, the menu
+entry and the icon:
 
 ```sh
-sudo zypper in --allow-unsigned-rpm ./open-dl120th-0.4.0-0.x86_64.rpm    # openSUSE Tumbleweed
-sudo pacman -U open-dl120th-0.4.0-1-x86_64.pkg.tar.zst                    # Arch Linux
+sudo zypper in --allow-unsigned-rpm ./open-dl120th-*.x86_64.rpm    # openSUSE Tumbleweed
+sudo pacman -U open-dl120th-*.pkg.tar.zst                          # Arch Linux
 ```
 
-To build them: `packaging/rpm.sh` builds the RPM of the last commit in a Tumbleweed container (needs Docker; the
-build itself runs offline from vendored crates and runs the tests) into `target/rpm/x86_64/`, and
-`cd packaging/arch && makepkg` builds the Arch package of the last commit next to the `PKGBUILD` (needs `base-devel`;
-the build runs the tests).
-
-Both packages replace the package `dl120th` of earlier versions (pacman asks before it removes it). Plug the logger in
-again afterwards, so the udev rule applies to it. Elsewhere, `cargo install --path . --locked` puts the program into
-`~/.cargo/bin`; the menu entry and the udev rule are then installed by hand as shown below.
+Plug the logger in again afterwards, so that the udev rule applies to it.
 
 ### Windows
 
-The setup `open-dl120th-0.4.0-setup.exe` is for 64-bit Windows 10 and 11; `packaging/windows/build.sh` builds it
-from the last commit in a container (needs Docker) into `target/windows/`. It installs the program, its entry "Data
-Logger" ("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, also over an
-earlier version, and can be removed in the Windows settings; the saved measurements stay. The setup speaks the language
-of Windows, German or English. It is not signed, so Windows warns before it runs.
+The setup (64-bit) installs the program, its entry "Data Logger" ("Datenlogger" on a German Windows) in the start menu
+and the driver package for the logger, also over an earlier version, and can be removed in the Windows settings; the
+saved measurements stay. The setup speaks the language of Windows, German or English. It is not signed, so Windows
+warns before it runs.
 
 The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
 brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
@@ -46,6 +38,24 @@ certificate that is deleted again, with its key, as soon as the package is insta
 
 There are two programs in `C:\Program Files\dl120th`: `open-dl120th.exe` opens the window, `dl120th.exe` is the
 command line. The license texts are there too.
+
+### From source
+
+The scripts build the packages of the last commit and run the tests while doing so: `packaging/rpm.sh` in a Tumbleweed
+container (needs Docker; the build itself runs offline from vendored crates) into `target/rpm/x86_64/`,
+`cd packaging/arch && makepkg` next to the `PKGBUILD` (needs `base-devel`), and `packaging/windows/build.sh` in a
+container (needs Docker) into `target/windows/`.
+
+Elsewhere, `cargo install --path . --locked` (Rust 1.95 or newer) puts the program into `~/.cargo/bin`, which has to
+be in the `PATH` for the menu entry. The menu entry, its icon and the udev rule are then installed by hand, and the
+logger plugged in again:
+
+```sh
+install -Dm644 packaging/dl120th.desktop ~/.local/share/applications/dl120th.desktop
+install -Dm644 packaging/dl120th.svg ~/.local/share/icons/hicolor/scalable/apps/dl120th.svg
+sudo install -m 644 packaging/70-dl120th.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
 
 ## Window
 
@@ -58,8 +68,8 @@ set decides, on Windows the display language. Numbers and dates follow the langu
   (`Datenlogger` on a German system; if one of the two exists already, that one) inside the documents folder, named
   after the measurement and its start time. Reading the same readings again saves no second copy; a file
   is never overwritten. Afterwards the window says that the measurement has ended (unless the memory was full). If
-  the logger holds only its first reading, it names the cause: an interval under 30 s (which older versions
-  offered), or else a measurement read before or a flat battery.
+  the logger holds only its first reading, it names the cause: an interval under 30 s (which the vendor software
+  could set), or else a measurement read before or a flat battery.
 - **New measurement** (*Neue Messung starten*) asks for a name, the interval (with how long the memory lasts),
   immediate or button start and the alarm limits. It reads and saves the readings on the logger first, with the file
   on the disk before the logger is erased, and starts nothing if that fails. Once started, both buttons stay locked
@@ -72,17 +82,10 @@ set decides, on Windows the display language. Numbers and dates follow the langu
 - **Appearance** (*Darstellung*, bottom left) chooses light, dark or **Automatic** (*Automatisch*), which follows the
   desktop: on Linux through the XDG desktop portal, also when the desktop switches while the window is open; on
   Windows from the system's setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on
-  Windows in `%APPDATA%\dl120th\theme`. Both themes use the desktop's font (Noto Sans, Segoe UI) at a large size.
+  Windows in `%APPDATA%\dl120th\theme`. Both themes use Noto Sans on Linux and Segoe UI on Windows, at a large size.
 - The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
   ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
 - Without a time zone set on the computer the window reads and starts nothing, since every time would be wrong.
-
-To have it in the application menu on Linux, with its icon:
-
-```sh
-install -Dm644 packaging/dl120th.desktop ~/.local/share/applications/dl120th.desktop
-install -Dm644 packaging/dl120th.svg ~/.local/share/icons/hicolor/scalable/apps/dl120th.svg
-```
 
 ## What the readings tell
 
@@ -126,13 +129,6 @@ dl120th start NAME INTERVAL_SECS SAMPLES [--button] [--force]
   `--force`. It prints the configuration it wrote instead of reading it back, which would end the measurement.
 - Only one program can use the logger at a time; a second one reports that it is in use.
 - The CSV files of `read` and of the window are the same format, so the window lists files saved with `read` too.
-
-To use the logger without `sudo` on Linux, install the udev rule and plug the logger in again:
-
-```sh
-sudo install -m 644 packaging/70-dl120th.rules /etc/udev/rules.d/
-sudo udevadm control --reload
-```
 
 ## Protocol
 
@@ -191,9 +187,8 @@ Pitfalls found on a real unit:
 ## Limits
 
 - The window always records the full 16,000 readings in °C. Other counts and °F are for `dl120th start`.
-- The intervals of 2, 5 and 10 s that the vendor software offered are left out, and the LED always blinks every 30 s:
-  on a unit, 2 and 10 s took no reading after the first one, while 30 s, 60 s and 1800 s with the LED every 30 s
-  measured. 5 s, and the LED every 10 or 20 s with longer intervals, were not tried.
+- Intervals under 30 s are left out (see the pitfalls above), and the LED always blinks every 30 s, the setting
+  proven to measure. 5 s, and the LED every 10 or 20 s at intervals of 30 s or more, were never tried.
 - If the old readings cannot be read or saved, the window starts no new measurement. `dl120th start --force` can
   still start one, without saving.
 - The window lists only CSV files in the format `dl120th` writes; other files in the folder are left alone.
@@ -215,7 +210,8 @@ Pitfalls found on a real unit:
   [patrabu/dl120th](https://github.com/patrabu/dl120th) writes, and the same as the Android app
   [USB Dataloggerreader](https://codeberg.org/kollo/USBDataloggerreader-Android) writes except the unknown LED bits
   `0x60`, which `start` keeps from the logger.
-- Only units with USB ID `10c4:0003` have been tested. `10c4:ea61` is recognised but untested.
+- Tested with one logger, USB ID `10c4:0003` (`10c4:ea61` is recognised but untested), on Linux and on a German
+  Windows 11. Windows 10 and Windows in other languages are untested.
 - The logger stores the start time as local wall-clock time without a UTC offset. A measurement started in the hour
   that repeats when the clocks go back is read as the earlier of the two hours, so its time stamps are one hour early.
   The record holds nothing that tells the two apart.
@@ -237,16 +233,8 @@ GPU; they check behaviour, not pixels. A test checks the contrast of both colour
 reaches 4.5 : 1 on the surfaces it is used on, lines and marks 3 : 1.
 
 `THIRD-PARTY-LICENSES.txt` is written by `packaging/licenses.sh` (needs
-[cargo-about](https://github.com/EmbarkStudios/cargo-about) and `jq`). The license texts come from cargo-about, for the
-crates of all platforms; Cargo itself says which crates are built for Linux and Windows. cargo-about 0.8.4 misses one
-of them (`yeslogic-fontconfig-sys`, a target-specific optional dependency), so the script adds such a crate with its
-own license file, and stops if it has none. The file ends with the crates of `Cargo.lock` that are built for neither.
-A test fails when the file and `Cargo.lock` do not name the same crates in the same versions, so every change to the
-dependencies shows. After such a change, or one to their features:
-
-```sh
-packaging/licenses.sh
-```
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) and `jq`) for the crates Cargo builds on Linux and
+Windows. After any change to the dependencies a test fails until the script has run again.
 
 ## License
 
