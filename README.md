@@ -63,25 +63,25 @@ sudo udevadm control --reload
 `dl120th` without arguments opens the window, written for people who do not use a terminal. It speaks German on a
 German system and English elsewhere: on Linux the first of `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` that is
 set decides, on Windows the display language. Numbers and dates follow the language (`21,5` and `Mi 9.12.2026`, or
-`21.5` and `Wed 9 Dec 2026`). The German labels are given in brackets below.
+`21.5` and `Wed 9 Dec 2026`).
 
-- **Fetch readings** (*Messwerte holen*) reads all readings and saves them as CSV in the folder `Data Logger`
+- **Fetch readings** reads all readings and saves them as CSV in the folder `Data Logger`
   (`Datenlogger` on a German system; if one of the two exists already, that one) inside the documents folder, named
   after the measurement and its start time. Reading the same readings again saves no second copy; a file is never
   overwritten. Afterwards the window says that the measurement has ended (unless the memory was full or held no
   readings). If the logger holds only its first reading, it names the cause: an interval under 30 s (which the vendor
   software could set), or else a measurement read before or a flat battery.
-- **New measurement** (*Neue Messung starten*) asks for a name, the interval (with how long the memory lasts),
+- **Start a new measurement** asks for a name, the interval (with how long the memory lasts),
   immediate or button start, and whether the alarm light flashes outside limits. It reads and saves the readings on
   the logger first, with the file on the disk before the logger is erased, and starts nothing if that fails. Once
   started, both buttons stay locked until the logger is unplugged, so that no click reads the new measurement and so
   ends it.
-- **Saved measurements** (*Gespeicherte Messungen*) lists the saved CSV files. Temperature and humidity are shown as
+- **Saved measurements** lists the saved CSV files. Temperature and humidity are shown as
   two charts that zoom and pan together (mouse wheel, drag), with the reading under the pointer and the lowest, mean
   and highest value of what is visible. The humidity chart also marks airing and moisture and counts the time above
   70 and 80 % (see [What the readings tell](#what-the-readings-tell)). A measurement can be opened in LibreOffice Calc,
   and its charts saved as a PNG next to its CSV file, as they are shown (dark in the dark theme).
-- **Appearance** (*Darstellung*, bottom left) chooses light, dark or **Automatic** (*Automatisch*), which follows the
+- **Appearance** (bottom left) chooses light, dark or **Automatic**, which follows the
   desktop: on Linux through the XDG desktop portal, also when the desktop switches while the window is open; on
   Windows from the system's setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on
   Windows in `%APPDATA%\dl120th\theme`. Both themes use Noto Sans on Linux and Segoe UI on Windows, at a large size.
@@ -97,14 +97,14 @@ looking back at a measurement: the logger shows nothing while it measures, and r
 - **Water in the air** (g/m³) and the **dew point**, from temperature and humidity with the Magnus formula
   (coefficients of the WMO guide), in the tooltip of every reading. Unlike relative humidity, the water in the air
   does not change when a room is only heated or cools down; it changes when water comes in or goes out.
-- **aired?** (*gelüftet?*, green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
+- **aired?** (green, pointing down): the water in the air fell by 0.5 g/m³ or more within 30 minutes, which
   mostly means a window was open. In an empty room the largest such change in a week was 0.07 g/m³.
-- **moisture came in** (*Feuchte kam dazu*, purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes.
+- **moisture came in** (purple, pointing up): it rose by 0.5 g/m³ or more within 30 minutes.
   Within 6 hours after an airing a rise only counts above the level before the airing; otherwise it is just the air
   coming back.
 - Both compare each reading with the one 30 minutes before it, and a run of such readings is marked once. With an
   interval over 30 minutes nothing is marked, and the window says so.
-- **above 70 %** and **above 80 %** (*über 70 %*, *über 80 %*): how long the visible readings were above that relative
+- **above 70 %** and **above 80 %**: how long the visible readings were above that relative
   humidity, with the limits of the German Umweltbundesamt's guide on mould (2024): 70 to 80 % at a surface over a
   longer time is enough for mould to grow, from 80 % many species grow.
 - **Advice**: if a measurement covers a week or more and water came in at least five times without airing within
