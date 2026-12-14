@@ -236,12 +236,16 @@ The window tests use [egui_kittest](https://crates.io/crates/egui_kittest) throu
 GPU; they check behaviour, not pixels. A test checks the contrast of both colour palettes instead: every text colour
 reaches 4.5 : 1 on the surfaces it is used on, lines and marks 3 : 1.
 
-`THIRD-PARTY-LICENSES.txt` is written by [cargo-about](https://github.com/EmbarkStudios/cargo-about), for the crates of
-all platforms. A test fails when it names a crate in a version `Cargo.lock` does not hold, or lacks a direct
-dependency. After a change to the dependencies or their features:
+`THIRD-PARTY-LICENSES.txt` is written by `packaging/licenses.sh` (needs
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) and `jq`). The license texts come from cargo-about, for the
+crates of all platforms; Cargo itself says which crates are built for Linux and Windows. cargo-about 0.8.4 misses one
+of them (`yeslogic-fontconfig-sys`, a target-specific optional dependency), so the script adds such a crate with its
+own license file, and stops if it has none. The file ends with the crates of `Cargo.lock` that are built for neither.
+A test fails when the file and `Cargo.lock` do not name the same crates in the same versions, so every change to the
+dependencies shows. After such a change, or one to their features:
 
 ```sh
-cargo about generate --locked -c packaging/about.toml -o THIRD-PARTY-LICENSES.txt packaging/about.hbs
+packaging/licenses.sh
 ```
 
 ## License

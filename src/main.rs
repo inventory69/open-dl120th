@@ -407,30 +407,26 @@ mod tests {
 
     #[test]
     fn the_third_party_licenses_follow_the_dependencies() {
-        // when this fails, write the file again with cargo-about (README, Development)
-        let listed: Vec<(&str, &str)> = include_str!("../THIRD-PARTY-LICENSES.txt")
-            .lines()
-            .filter_map(|l| l.strip_prefix("- ")?.split_once(' '))
-            .collect();
-        assert!(listed.len() > 100, "{} crates", listed.len());
-        // every crate as the lock file has it, so an update or a removal shows
-        let lock = include_str!("../Cargo.lock");
-        for (name, version) in &listed {
-            let entry = format!("\nname = \"{name}\"\nversion = \"{version}\"\n");
-            assert!(lock.contains(&entry), "{name} {version} is not in Cargo.lock");
-        }
-        // and every direct dependency, so a new one shows (the lock file also
-        // holds crates that are never built, so it cannot be compared whole)
-        let mut in_dependencies = false;
-        for line in include_str!("../Cargo.toml").lines() {
-            if line.starts_with('[') {
-                in_dependencies = line.ends_with("dependencies]");
-            } else if let Some((name, _)) = line.split_once(" = ")
-                && in_dependencies
-                && line.starts_with(|c: char| c.is_ascii_alphabetic())
+        // when this fails, run packaging/licenses.sh (README, Development)
+        let listed: Vec<&str> =
+            include_str!("../THIRD-PARTY-LICENSES.txt").lines().filter_map(|l| l.strip_prefix("- ")).collect();
+        // the file names every crate as the lock file has it, built or not, so
+        // that any change to the dependencies shows
+        let mut locked = Vec::new();
+        let mut name = "";
+        for line in include_str!("../Cargo.lock").lines() {
+            if let Some(n) = line.strip_prefix("name = \"") {
+                name = n.trim_end_matches('"');
+            } else if let Some(v) = line.strip_prefix("version = \"")
+                && name != "open-dl120th"
             {
-                assert!(listed.iter().any(|&(n, _)| n == name), "{name} is missing");
+                locked.push(format!("{name} {}", v.trim_end_matches('"')));
             }
         }
+        assert!(locked.len() > 100, "{} crates", locked.len());
+        let unlisted: Vec<_> = locked.iter().filter(|c| !listed.contains(&c.as_str())).collect();
+        let unlocked: Vec<_> = listed.iter().filter(|&c| !locked.iter().any(|l| l == c)).collect();
+        assert!(unlisted.is_empty(), "not in the file: {unlisted:?}");
+        assert!(unlocked.is_empty(), "not in Cargo.lock: {unlocked:?}");
     }
 }

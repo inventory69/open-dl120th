@@ -1,6 +1,6 @@
-# cargo-about writes THIRD-PARTY-LICENSES.txt from this (see README, Development).
-# It covers the crates of all platforms and of the tests, so that a test can
-# check it against Cargo.lock without knowing which are built where.
+# cargo-about writes THIRD-PARTY-LICENSES.txt from this, called by
+# packaging/licenses.sh (see README, Development). It covers the crates of all
+# platforms; the script adds a built crate that cargo-about misses.
 # The program itself (publish = false) is left out.
 # Where a crate offers a choice, the first license listed here is taken.
 accepted = [
