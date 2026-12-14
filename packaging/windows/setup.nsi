@@ -48,6 +48,8 @@ LangString DRIVER ${LANG_ENGLISH} "Setting up the driver for the logger …"
 LangString DRIVER ${LANG_GERMAN} "Treiber für den Logger wird eingerichtet …"
 LangString NO_DRIVER ${LANG_ENGLISH} "The driver for the logger could not be set up. Saved measurements can be looked at, but the logger cannot be read. The reason is under “Show details”."
 LangString NO_DRIVER ${LANG_GERMAN} "Der Treiber für den Logger ließ sich nicht einrichten. Gespeicherte Messungen lassen sich ansehen, der Logger aber nicht auslesen. Der Grund steht unter „Details“."
+LangString STILL_OPEN ${LANG_ENGLISH} "Data Logger is still open. Please close it, then click Retry."
+LangString STILL_OPEN ${LANG_GERMAN} "Der Datenlogger ist noch geöffnet. Bitte das Programm schließen und dann auf „Wiederholen“ klicken."
 
 ; through the Explorer, so that it runs without the administrator rights of the setup
 Function openWindow
@@ -59,6 +61,18 @@ FunctionEnd
 !macro driver ARGUMENTS
     nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\driver.ps1" ${ARGUMENTS}'
     Pop $0
+!macroend
+
+; Windows cannot delete a program that is running: ask to close it, or stop
+; before anything has changed (also when silent)
+!macro closed FILE
+    ClearErrors
+    Delete "${FILE}"
+    ${While} ${Errors}
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(STILL_OPEN)" /SD IDCANCEL IDRETRY +2
+        Abort
+        Delete "${FILE}"
+    ${EndWhile}
 !macroend
 
 Function .onInit
@@ -76,6 +90,10 @@ Function un.onInit
 FunctionEnd
 
 Section
+    ; the window's program up to 0.3.0 first
+    !insertmacro closed "$INSTDIR\Datenlogger.exe"
+    !insertmacro closed "$INSTDIR\open-dl120th.exe"
+    !insertmacro closed "$INSTDIR\dl120th.exe"
     SetOutPath "$INSTDIR"
     File "${FILES}\open-dl120th.exe"
     File "${FILES}\dl120th.exe"
@@ -84,8 +102,6 @@ Section
     File "${FILES}\LICENSE-MIT"
     File "${FILES}\LICENSE-APACHE"
     File "${FILES}\THIRD-PARTY-LICENSES.txt"
-    ; the window's program up to 0.3.0
-    Delete "$INSTDIR\Datenlogger.exe"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     ; one entry, also over a setup that ran in the other language
     Delete "$SMPROGRAMS\Datenlogger.lnk"
@@ -111,12 +127,12 @@ SectionEnd
 
 ; the measurements in the documents folder stay
 Section Uninstall
+    !insertmacro closed "$INSTDIR\open-dl120th.exe"
+    !insertmacro closed "$INSTDIR\dl120th.exe"
     !insertmacro driver "-Remove"
     ; installed in either language
     Delete "$SMPROGRAMS\Datenlogger.lnk"
     Delete "$SMPROGRAMS\Data Logger.lnk"
-    Delete "$INSTDIR\open-dl120th.exe"
-    Delete "$INSTDIR\dl120th.exe"
     Delete "$INSTDIR\dl120th.inf"
     Delete "$INSTDIR\driver.ps1"
     Delete "$INSTDIR\LICENSE-MIT"
