@@ -33,14 +33,21 @@ usage:
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
+        // Windows started from the menu shows no error output: without this, a crash closes
+        // the window without a word
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |crash| {
+            print(crash);
+            lang::set_english(!platform::german()); // on any thread
+            let text = lang::tr!("Das Programm ist abgestürzt: {crash}", "The program crashed: {crash}");
+            platform::show_error(&report(&text));
+        }));
         return match gui::run(local_tz().map_err(|e| e.to_string())) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: cannot open the window: {e}\n{USAGE}");
-                platform::show_error(&lang::tr!(
-                    "Das Fenster lässt sich nicht öffnen: {e}",
-                    "The window cannot be opened: {e}"
-                ));
+                let text = lang::tr!("Das Fenster lässt sich nicht öffnen: {e}", "The window cannot be opened: {e}");
+                platform::show_error(&report(&text));
                 ExitCode::FAILURE
             }
         };
@@ -56,6 +63,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// An error's text, with where to send it.
+fn report(text: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let url = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+    lang::tr!(
+        "{text}\n\nBitte diese Meldung (Version {version}) hier melden:\n{url}",
+        "{text}\n\nPlease report this message (version {version}) here:\n{url}"
+    )
 }
 
 /// Run the command in `args`; `None` if they make no command. The time zone

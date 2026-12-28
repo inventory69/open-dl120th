@@ -16,6 +16,8 @@ use eframe::egui::{
     self, Align, Button, Color32, ComboBox, CornerRadius, FontFamily, FontId, Id, Layout, Margin, RichText, ScrollArea,
     Sense, Shadow, TextEdit, Theme, ThemePreference, Ui, Vec2, WidgetInfo,
 };
+use eframe::egui_wgpu::WgpuSetup;
+use eframe::wgpu;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -142,7 +144,7 @@ pub fn semibold() -> FontFamily {
 /// Open the window. `tz` is the local time zone, or why there is none.
 pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
     lang::set_english(!platform::german());
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(name())
             // matches packaging/dl120th.desktop, so the desktop shows its icon
@@ -153,6 +155,18 @@ pub fn run(tz: Result<TimeZone, String>) -> eframe::Result {
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
     };
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        if cfg!(windows) {
+            // part of every Windows 10 and 11, and draws on the processor where the graphics card
+            // cannot; Vulkan and OpenGL depend on the card's own driver
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        }
+        // eframe asks for more than egui uses, which cards of the first DirectX 11 years lack
+        setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        });
+    }
     eframe::run_native(
         "dl120th",
         options,
@@ -648,10 +662,16 @@ impl<P: Read + Write + 'static> App<P> {
                     let path = path.display();
                     Notice::new(Tone::Positive, tr!("Bild gespeichert: {path}", "Picture saved: {path}"))
                 }
-                Err(e) => Notice::new(
-                    Tone::Error,
-                    tr!("Das Bild konnte nicht gespeichert werden ({e}).", "The picture could not be saved ({e})."),
-                ),
+                Err(e) => {
+                    let hint = platform::save_hint(&e);
+                    Notice::new(
+                        Tone::Error,
+                        tr!(
+                            "Das Bild konnte nicht gespeichert werden.{hint}\n({e})",
+                            "The picture could not be saved.{hint}\n({e})"
+                        ),
+                    )
+                }
             };
         }
         // closing the window during a task would cut the logger off
@@ -726,11 +746,12 @@ impl<P: Read + Write + 'static> App<P> {
                     ),
                     Task::Fetch => "",
                 };
+                let hint = platform::save_hint(&e);
                 Notice::new(
                     Tone::Error,
                     tr!(
-                        "Die Messwerte konnten nicht gespeichert werden ({e}).{not_started}",
-                        "The readings could not be saved ({e}).{not_started}"
+                        "Die Messwerte konnten nicht gespeichert werden.{hint}{not_started}\n({e})",
+                        "The readings could not be saved.{hint}{not_started}\n({e})"
                     ),
                 )
             }
@@ -882,7 +903,14 @@ impl<P: Read + Write + 'static> App<P> {
             );
         }
         if let Some(n) = &self.logger_notice {
-            notice(ui, n);
+            // a long one scrolls on a small screen instead of covering what is below
+            let room = (ui.available_height() - 240.0).max(60.0);
+            ScrollArea::vertical()
+                .id_salt("notice")
+                .auto_shrink([false, true])
+                .min_scrolled_height(0.0)
+                .max_height(room)
+                .show(ui, |ui| notice(ui, n));
         }
         ui.add_space(16.0);
 
@@ -1764,6 +1792,22 @@ mod tests {
         rig.click("Abbrechen");
         assert!(rig.harness.state().form.is_none());
         assert!(rig.fake.get().received.is_empty());
+    }
+
+    #[test]
+    fn a_long_notice_covers_nothing_in_a_small_window() {
+        let mut rig = rig(holding(&[]), "long-notice");
+        rig.harness.set_size(Vec2::new(960.0, 640.0));
+        rig.harness.state_mut().logger_notice = Some(Notice { tone: Tone::Error, text: "a long story ".repeat(60) });
+        rig.harness.run_ok();
+        let heading = rig.harness.get_by_label("Gespeicherte Messungen").rect();
+        let below = rig.harness.get_by_label("Noch keine").rect();
+        let appearance = rig.harness.get_by_label("Darstellung").rect();
+        assert!(heading.top() > rig.harness.get_by_label(BUTTONS[1]).rect().bottom());
+        assert!(below.bottom() <= appearance.top(), "{below} runs into {appearance}");
+        // tiling desktops ignore the smallest size
+        rig.harness.set_size(Vec2::new(500.0, 200.0));
+        rig.harness.run_ok();
     }
 
     #[test]

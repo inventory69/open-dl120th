@@ -106,6 +106,11 @@ mod imp {
         Ok(())
     }
 
+    /// What to add when a file cannot be saved; the error says enough.
+    pub fn save_hint(_error: &io::Error) -> &'static str {
+        ""
+    }
+
     /// The window could not be opened: a program started from the menu has no
     /// other place to say so than its error output, which `main` writes anyway.
     pub fn show_error(_text: &str) {}
@@ -246,8 +251,23 @@ mod imp {
         if result as usize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 
-    /// The window could not be opened: say so in a message box, because the
-    /// program started from the menu has no error output.
+    /// What to add when a file cannot be saved. Windows' controlled folder access
+    /// keeps unknown programs from writing to the documents and only says "file
+    /// not found" (or "access denied").
+    pub fn save_hint(error: &io::Error) -> &'static str {
+        match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => crate::lang::pick(
+                "\nVermutlich schützt Windows den Ordner. Bitte das Programm in „Windows-Sicherheit“ unter \
+                 „Ransomware-Schutz“ zulassen.",
+                "\nWindows probably protects the folder. Please allow the program in Windows Security under \
+                 “Ransomware protection”.",
+            ),
+            _ => "",
+        }
+    }
+
+    /// The window could not be opened, or crashed: say so in a message box,
+    /// because the program started from the menu has no error output.
     pub fn show_error(text: &str) {
         let (text, title) = (wide(text), wide(crate::lang::pick("Datenlogger", "Data Logger")));
         // SAFETY: both strings are NUL-terminated and outlive the call.
