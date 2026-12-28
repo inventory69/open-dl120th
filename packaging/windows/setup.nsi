@@ -10,6 +10,7 @@ ManifestDPIAware true
 
 !include MUI2.nsh
 !include x64.nsh
+!include WinVer.nsh
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\dl120th"
 
@@ -42,8 +43,10 @@ LangString DONE_TEXT ${LANG_ENGLISH} "The program is in the start menu as “Dat
 LangString DONE_TEXT ${LANG_GERMAN} "Das Programm steht im Startmenü unter „Datenlogger“. Der Logger kann an jeden USB-Anschluss gesteckt werden."
 LangString RUN_TEXT ${LANG_ENGLISH} "Open Data Logger now"
 LangString RUN_TEXT ${LANG_GERMAN} "Datenlogger jetzt öffnen"
-LangString NEEDS_64_BIT ${LANG_ENGLISH} "The program needs a 64-bit Windows."
-LangString NEEDS_64_BIT ${LANG_GERMAN} "Das Programm braucht ein 64-Bit-Windows."
+LangString UNFIT ${LANG_ENGLISH} "The program needs a 64-bit Windows 10 or 11 on an Intel or AMD processor."
+LangString UNFIT ${LANG_GERMAN} "Das Programm braucht Windows 10 oder 11 mit 64 Bit auf einem Prozessor von Intel oder AMD."
+LangString BLOCKED ${LANG_ENGLISH} "Windows does not let the program run on this computer, so nothing was installed.$\r$\n$\r$\nThe usual reason is Smart App Control, which stops unsigned programs that Microsoft does not know yet; this one is not signed. It can help to run this setup again in a few minutes. Otherwise the program only runs with Smart App Control turned off: it knows no exception for a single program. It is found in Windows Security under “App & browser control”.$\r$\n$\r$\nAnother virus scanner can be the reason too."
+LangString BLOCKED ${LANG_GERMAN} "Windows lässt das Programm auf diesem Computer nicht starten, deshalb wurde nichts installiert.$\r$\n$\r$\nMeist liegt das an Smart App Control: Es hält unsignierte Programme auf, die Microsoft noch nicht kennt, und dieses ist nicht signiert. Es kann helfen, dieses Setup in einigen Minuten noch einmal zu starten. Sonst läuft das Programm nur, wenn Smart App Control ausgeschaltet ist: Eine Ausnahme für ein einzelnes Programm kennt es nicht. Zu finden ist es in „Windows-Sicherheit“ unter „App- und Browsersteuerung“.$\r$\n$\r$\nAuch ein anderer Virenscanner kann der Grund sein."
 LangString DRIVER ${LANG_ENGLISH} "Setting up the driver for the logger …"
 LangString DRIVER ${LANG_GERMAN} "Treiber für den Logger wird eingerichtet …"
 LangString NO_DRIVER ${LANG_ENGLISH} "The driver for the logger could not be set up. Saved measurements can be looked at, but the logger cannot be read. The reason is under “Show details”."
@@ -75,9 +78,22 @@ FunctionEnd
     ${EndWhile}
 !macroend
 
+; Windows can refuse to run a program it does not know, and the setup would not notice. Tried
+; before anything is changed, with a word that only prints the usage, which exits with 2.
+!macro runs FILE
+    File "/oname=$PLUGINSDIR\${FILE}" "${FILES}\${FILE}"
+    nsExec::Exec '"$PLUGINSDIR\${FILE}" help'
+    Pop $0
+    ${If} $0 != 2
+        MessageBox MB_ICONSTOP "$(BLOCKED)" /SD IDOK
+        Abort
+    ${EndIf}
+!macroend
+
 Function .onInit
-    ${IfNot} ${RunningX64}
-        MessageBox MB_ICONSTOP "$(NEEDS_64_BIT)"
+    ${IfNot} ${IsNativeAMD64}
+    ${OrIfNot} ${AtLeastWin10}
+        MessageBox MB_ICONSTOP "$(UNFIT)" /SD IDOK
         Abort
     ${EndIf}
     SetShellVarContext all
@@ -90,6 +106,9 @@ Function un.onInit
 FunctionEnd
 
 Section
+    InitPluginsDir
+    !insertmacro runs "dl120th.exe"
+    !insertmacro runs "open-dl120th.exe"
     ; the window's program up to 0.3.0 first
     !insertmacro closed "$INSTDIR\Datenlogger.exe"
     !insertmacro closed "$INSTDIR\open-dl120th.exe"

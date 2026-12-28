@@ -39,10 +39,19 @@ Plug the logger in again afterwards, so that the udev rule applies to it.
 
 ### Windows
 
-The setup (64-bit) installs the program, its entry "Data Logger" ("Datenlogger" on a German Windows) in the start menu
-and the driver package for the logger, also over an earlier version, and can be removed in the Windows settings; the
-saved measurements stay. The setup speaks the language of Windows, German or English. It is not signed, so Windows may
-warn before it runs.
+For Windows 10 and 11, 64-bit, on Intel and AMD processors. The setup installs the program, its entry "Data Logger"
+("Datenlogger" on a German Windows) in the start menu and the driver package for the logger, also over an earlier
+version, and can be removed in the Windows settings; the saved measurements stay. The setup speaks the language of
+Windows, German or English.
+
+The setup and the program are not signed, so Windows can get in the way:
+
+- "Windows protected your PC" (SmartScreen) when the setup starts: click "More info", then "Run anyway".
+- Smart App Control (Windows 11; Windows Security, "App & browser control"), if it is on, can stop the program. The
+  setup then says so and installs nothing. Trying again a few minutes later can help; there is
+  [no exception for a single program](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003).
+- Controlled folder access (Windows Security, "Ransomware protection"), if it is on, keeps the program from saving
+  measurements until `C:\Program Files\dl120th\open-dl120th.exe` is allowed there.
 
 The driver package (`packaging/windows/dl120th.inf`) holds no code: it assigns the logger to WinUSB, the driver Windows
 brings along, on every USB port. Windows accepts only signed packages, so `driver.ps1` signs it on the spot with a
@@ -219,15 +228,16 @@ Pitfalls found on a real unit:
   limits, which could tell when to air while measuring, has not been tried on a unit.
 - On Linux, "Automatic" needs a desktop portal that reports the colour scheme (KDE and GNOME do); without one the
   window is light.
-- On a computer without a graphics driver (a virtual machine, for example) Windows draws the window on the processor:
-  everything works, but zooming and moving the charts is sluggish.
+- On a computer whose graphics card has no DirectX 12 driver (a virtual machine, for example) Windows draws the window
+  on the processor: everything works, but zooming and moving the charts is sluggish.
 - Writing a configuration is proven on one unit. No vendor software exists any more to repair a logger, so the
   record `start` writes was cross-checked against other implementations: it is the same as
   [patrabu/dl120th](https://github.com/patrabu/dl120th) writes, and the same as the Android app
   [USB Dataloggerreader](https://codeberg.org/kollo/USBDataloggerreader-Android) writes except the unknown LED bits
   `0x60`, which `start` keeps from the logger.
 - Tested with one logger, USB ID `10c4:0003` (`10c4:ea61` is recognised but untested), on Linux and on a German
-  Windows 11. Windows 10 and Windows in other languages are untested.
+  Windows 11. On a German Windows 10 it was tested with a simulated logger; Windows in other languages is untested.
+- Windows on ARM processors is not supported: the driver package is for Intel and AMD only, and the setup stops there.
 - The packages for Debian, Ubuntu, Linux Mint, Fedora and openSUSE Leap and the archive were installed and the window
   opened in containers; a logger was only read on openSUSE Tumbleweed, Arch Linux and Windows.
 - The logger stores the start time as local wall-clock time without a UTC offset. A measurement started in the hour
