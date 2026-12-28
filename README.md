@@ -11,8 +11,9 @@ logger's settings and all readings and start a new measurement; the window shows
 
 ## Install
 
-The [latest release](https://github.com/inventory69/open-dl120th/releases/latest) has packages for openSUSE
-Tumbleweed and Arch Linux (x86_64) and a setup for Windows.
+The [latest release](https://github.com/inventory69/open-dl120th/releases/latest) has packages for Debian, Ubuntu,
+Linux Mint, Fedora, openSUSE and Arch Linux, an archive for other Linux distributions (all x86_64), and a setup for
+Windows.
 
 ### Linux
 
@@ -20,8 +21,18 @@ The packages hold the program, the udev rule that lets the logged-in user read t
 entry and the icon:
 
 ```sh
-sudo zypper in --allow-unsigned-rpm ./open-dl120th-*.x86_64.rpm    # openSUSE Tumbleweed
+sudo apt install ./open-dl120th_*_amd64.deb                        # Debian 12, Ubuntu 22.04, Linux Mint 21 or newer
+sudo dnf install ./open-dl120th-*.x86_64.rpm                       # Fedora 43 or newer
+sudo zypper in --allow-unsigned-rpm ./open-dl120th-*.x86_64.rpm    # openSUSE Leap 16 or Tumbleweed
 sudo pacman -U open-dl120th-*.pkg.tar.zst                          # Arch Linux
+```
+
+On any other distribution with glibc 2.35 or newer and systemd, the archive holds the same files for `/usr/local`; the
+second command removes them again:
+
+```sh
+sudo tar -xzf open-dl120th-*-linux-x86_64.tar.gz -C /usr/local
+tar -tzf open-dl120th-*-linux-x86_64.tar.gz | sudo xargs -I{} rm /usr/local/{}
 ```
 
 Plug the logger in again afterwards, so that the udev rule applies to it.
@@ -42,8 +53,9 @@ command line. The license texts are there too.
 
 ### From source
 
-The scripts build the packages of the last commit: `packaging/rpm.sh` in a Tumbleweed container (needs Docker; the
-build itself runs offline from vendored crates and runs the tests) into `target/rpm/x86_64/`,
+The scripts build the packages of the last commit: `packaging/deb.sh` the Debian package and the archive in a
+Debian 12 container (needs Docker; runs the tests) into `target/deb/`, `packaging/rpm.sh` in a Leap 16 container
+(needs Docker; the build itself runs offline from vendored crates and runs the tests) into `target/rpm/x86_64/`,
 `cd packaging/arch && makepkg` next to the `PKGBUILD` (needs `base-devel`; runs the tests), and
 `packaging/windows/build.sh` in a container (needs Docker) into `target/windows/`.
 
@@ -84,7 +96,8 @@ set decides, on Windows the display language. Numbers and dates follow the langu
 - **Appearance** (bottom left) chooses light, dark or **Automatic**, which follows the
   desktop: on Linux through the XDG desktop portal, also when the desktop switches while the window is open; on
   Windows from the system's setting. The choice is kept in `~/.config/dl120th/theme` (`$XDG_CONFIG_HOME` if set), on
-  Windows in `%APPDATA%\dl120th\theme`. Both themes use Noto Sans on Linux and Segoe UI on Windows, at a large size.
+  Windows in `%APPDATA%\dl120th\theme`. Both themes use Noto Sans on Linux (without it, the
+  font that fontconfig gives instead) and Segoe UI on Windows, at a large size.
 - The window reads the logger only when a button is pressed, never just because it is plugged in, because reading
   ends a running measurement. Afterwards it says to unplug the logger, which runs its battery down on USB.
 - Without a time zone set on the computer the window reads and starts nothing, since every time would be wrong.
@@ -215,6 +228,8 @@ Pitfalls found on a real unit:
   `0x60`, which `start` keeps from the logger.
 - Tested with one logger, USB ID `10c4:0003` (`10c4:ea61` is recognised but untested), on Linux and on a German
   Windows 11. Windows 10 and Windows in other languages are untested.
+- The packages for Debian, Ubuntu, Linux Mint, Fedora and openSUSE Leap and the archive were installed and the window
+  opened in containers; a logger was only read on openSUSE Tumbleweed, Arch Linux and Windows.
 - The logger stores the start time as local wall-clock time without a UTC offset. A measurement started in the hour
   that repeats when the clocks go back is read as the earlier of the two hours, so its time stamps are one hour early.
   The record holds nothing that tells the two apart.

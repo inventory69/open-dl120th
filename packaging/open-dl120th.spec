@@ -12,6 +12,17 @@ BuildRequires:  zstd
 # the package was called dl120th up to 0.3.0
 Provides:       dl120th = %{version}
 Obsoletes:      dl120th < %{version}
+# the libraries the window loads when it opens (X11, Wayland, OpenGL), which the command
+# line does without; by file, because Fedora and openSUSE name the packages differently
+Recommends:     libEGL.so.1()(64bit)
+Recommends:     libX11-xcb.so.1()(64bit)
+Recommends:     libX11.so.6()(64bit)
+Recommends:     libXcursor.so.1()(64bit)
+Recommends:     libXi.so.6()(64bit)
+Recommends:     libwayland-client.so.0()(64bit)
+Recommends:     libwayland-egl.so.1()(64bit)
+Recommends:     libxkbcommon-x11.so.0()(64bit)
+Recommends:     libxkbcommon.so.0()(64bit)
 # the window works without them, with a plainer font, a folder in the home instead of
 # the documents folder, and without "open in LibreOffice"
 Recommends:     fontconfig
