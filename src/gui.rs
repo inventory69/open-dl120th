@@ -238,6 +238,8 @@ fn style(ctx: &egui::Context) {
     for (theme, p) in [(Theme::Light, &LIGHT), (Theme::Dark, &DARK)] {
         ctx.style_mut_of(theme, |s| visuals(s, p));
     }
+    // egui's own is dark; GNOME reports no preference while its style is light
+    ctx.options_mut(|o| o.fallback_theme = Theme::Light);
 }
 
 fn visuals(s: &mut egui::Style, p: &Palette) {
@@ -1965,9 +1967,12 @@ mod tests {
         assert_eq!(hooked(&mut rig, Some(Theme::Light)), Some(Theme::Light));
         ctx.data_mut(|d| d.insert_temp(Id::unique(DESKTOP_STYLE), Some(Theme::Dark)));
         assert_eq!(hooked(&mut rig, None), Some(Theme::Dark));
-        // no preference: egui falls back to light
+        // no preference, or no portal: light
         ctx.data_mut(|d| d.insert_temp(Id::unique(DESKTOP_STYLE), None::<Theme>));
         assert_eq!(hooked(&mut rig, None), None);
+        let fresh = egui::Context::default();
+        style(&fresh);
+        assert_eq!(fresh.theme(), Theme::Light);
     }
 
     #[test]

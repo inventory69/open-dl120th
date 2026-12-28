@@ -64,8 +64,12 @@ mod imp {
                         "/org/freedesktop/portal/desktop",
                         "org.freedesktop.portal.Settings",
                     )?;
-                    changed(style(portal.call("ReadOne", &key)?));
-                    portal.receive_signal_with_args("SettingChanged", &[(0, key.0), (1, key.1)])
+                    let signals = portal.receive_signal_with_args("SettingChanged", &[(0, key.0), (1, key.1)])?;
+                    // not its successor `ReadOne`, which Debian 12 and Ubuntu 22.04 do not have
+                    if let Ok(value) = portal.call("Read", &key) {
+                        changed(style(value));
+                    }
+                    Ok(signals)
                 })
                 .ok();
             for message in signals.into_iter().flatten() {
@@ -77,8 +81,9 @@ mod imp {
     }
 
     /// The portal's `color-scheme`: 1 prefers dark, 2 prefers light, 0 neither.
+    /// `Read` wraps it in a second variant, which `downcast_ref` looks into.
     fn style(value: OwnedValue) -> Option<Theme> {
-        match u32::try_from(value) {
+        match value.downcast_ref::<u32>() {
             Ok(1) => Some(Theme::Dark),
             Ok(2) => Some(Theme::Light),
             _ => None,
@@ -107,6 +112,8 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
+        use zbus::zvariant::Value;
+
         use super::*;
 
         #[test]
@@ -116,6 +123,8 @@ mod imp {
             assert_eq!(style(OwnedValue::from(0u32)), None);
             assert_eq!(style(OwnedValue::from(7u32)), None);
             assert_eq!(style(OwnedValue::from(true)), None);
+            let wrapped = Value::Value(Box::new(Value::U32(1)));
+            assert_eq!(style(OwnedValue::try_from(wrapped).unwrap()), Some(Theme::Dark));
         }
 
         #[test]
